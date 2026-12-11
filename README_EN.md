@@ -25,7 +25,7 @@ Plume splits reading and writing into three modes — Compose (immersive writing
 
 | Feature | What it does |
 |---------|--------------|
-| **Three-way switch (Compose / Split / Read)** | A segmented toolbar control: Compose hides the preview and centers the editor; Split is the side-by-side panes; Read is full-width reading (preview centered at 800px). Existing files open in Read, new files in Compose, and Cmd/Ctrl+E jumps to Compose |
+| **Three-way switch (Compose / Split / Read)** | A segmented toolbar control: Compose hides the preview and centers the editor; Split is the side-by-side panes; Read is full-width reading (preview centered, its width scaling with the reading font size). Existing files open in Read, new files in Compose, and Cmd/Ctrl+E jumps to Compose |
 | **Table of contents** | In read mode, click "目錄" to open a sidebar TOC listing h1–h6 headings with hierarchical indentation. Click any heading to scroll to it; updates automatically on each edit |
 | **Fullscreen reading** | Hides the toolbar and status bar, leaving just content and scrolling. Exit with the ✕ button at top-right or Escape; the TOC stays usable |
 | **Drag & drop / folders** | Drop a `.md` to open it; drop a folder to auto-discover and open its README.md — toss a project folder onto Plume and see its README instantly |
