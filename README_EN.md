@@ -10,11 +10,11 @@
 A desktop Markdown tool that opens straight into reading and gets out of the way when you write. Other people's `.md` files render into a full-width reading view; your own get multi-tab editing, a focus mode, typewriter scrolling, KaTeX math, and mermaid diagrams. A native Tauri 2 app — no account, extend themes and languages by dropping a CSS or JSON file, no plugin marketplace.
 
 <p align="center">
-  <img src="docs/images/screenshot-dark.webp" alt="Plume in Split mode (Vol de Nuit theme)" width="720" />
+  <img src="docs/images/screenshot-dark-read.webp" alt="Plume in Read mode (Vol de Nuit theme)" width="720" />
 </p>
 
 <p align="center">
-  <img src="docs/images/screenshot-dark-read.webp" alt="Plume in Read mode (Vol de Nuit theme)" width="720" />
+  <img src="docs/images/screenshot-dark.webp" alt="Plume in Split mode (Vol de Nuit theme)" width="720" />
 </p>
 
 ## Features
