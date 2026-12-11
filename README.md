@@ -10,7 +10,11 @@
 開檔即閱讀、落筆即沉浸的桌面 Markdown 工具。讀別人的 `.md` 是渲染好的全幅閱讀，寫自己的有多分頁、專注模式、打字機捲動、KaTeX 數學與 mermaid 圖表。Tauri 2 原生應用——無帳號，放一個 CSS 或 JSON 就能換主題、換語言，不需要外掛市集。
 
 <p align="center">
-  <img src="docs/images/screenshot-dark.webp" alt="Plume 夜航主題截圖" width="720" />
+  <img src="docs/images/screenshot-dark-read.webp" alt="Plume 閱模式截圖（夜航主題）" width="720" />
+</p>
+
+<p align="center">
+  <img src="docs/images/screenshot-dark.webp" alt="Plume 參模式截圖（夜航主題）" width="720" />
 </p>
 
 ## 功能特色
