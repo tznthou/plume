@@ -1410,7 +1410,9 @@ body[data-mode="read"] #editor {
 
 body[data-mode="read"] #preview {
   flex: 1 1 100%;
-  max-width: 800px;
+  /* em 以 #preview 自己的字級為基準（「預覽區 typography」段的 var(--reading-size, 15.5px)），調閱讀字級時欄寬等比例變化；
+     預設 15.5px 約 868px，含左右 padding（全域 box-sizing: border-box） */
+  max-width: 56em;
   margin: 0 auto;
 }
 
