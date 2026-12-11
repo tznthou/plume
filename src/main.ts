@@ -538,5 +538,7 @@ void listen<string[]>("file-open", (event) => {
 });
 
 // WebView 原生右鍵選單含「重新載入」，誤按會清空所有 CM6 記憶體內容。
-// custom context menu 取代全域攔截：阻擋 Reload + 提供 Cut/Copy/Paste。
+// initContextMenu 在 document 上對所有 contextmenu 事件 preventDefault，再顯示自製選單（不含 Reload）。
+// 這個全域 preventDefault 是擋 Reload 的唯一防線（無 beforeunload 守衛，onCloseRequested 只攔視窗關閉），
+// 不可收窄到部分元素。
 initContextMenu();
