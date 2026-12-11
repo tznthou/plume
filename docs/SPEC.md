@@ -83,7 +83,7 @@ flowchart TB
 | 自訂主題載入 | `invoke("load_custom_themes")` | `allow-load-custom-themes`（自訂 command；讀 `app_local_data_dir/themes/*.css`，**每份都過 `sanitize_theme_css`**；首次執行種下三個範本。見下方「自訂主題 CSS」） |
 | 開啟主題資料夾 | `invoke("open_themes_dir")` | `allow-open-themes-dir`（自訂 command；同 `open_locales_dir` 的 free function 理由） |
 | 匯入主題檔 | `invoke("import_theme_file")` | `allow-import-theme-file`（自訂 command；Rust 持有 CSS 檔 dialog，複製進 themes/。**同名已存在則報錯不覆寫**） |
-| 複製內建主題為範本 | `invoke("copy_builtin_theme_template", { themeId })` | `allow-copy-builtin-theme-template`（自訂 command；寫出 `<theme>-custom.css`。範本是 UX 不是安全機制——惡意主題作者不會遵守範本，防線在載入前的強制檢查） |
+| 複製內建主題為範本 | `invoke("copy_builtin_theme_template", { themeId })` | `allow-copy-builtin-theme-template`（自訂 command；寫出 `<theme>-custom.css`。**目標檔已存在則回傳錯誤、不覆寫**（使用者可能改過它），寫入失敗也回傳錯誤（指寫入當下回報的錯誤；關檔或 fsync 時才回報的延遲錯誤，例如網路檔案系統超出配額，不在此保證內）。需要支援 hard link 的檔案系統：先寫入隱藏暫存檔，再以硬連結發布以確保不覆寫；不支援 hard link 時一律回傳錯誤。範本是 UX 不是安全機制——惡意主題作者不會遵守範本，防線在載入前的強制檢查） |
 | 拖曳事件 | `getCurrentWebview().onDragDropEvent()` | 無額外權限（Tauri 2 core 內建） |
 | 暖啟動檔案事件 | `listen("file-open")` | 無額外權限（`core:event:default` 已含 listen） |
 | 原生選單列 | `@tauri-apps/api/menu`（JS 端建構） | `core:menu:default`（`core:default` 已含；accelerator 由原生選單處理，webview 收不到該 keydown） |

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
@@ -761,11 +762,15 @@ async fn import_theme_file(app: tauri::AppHandle) -> Result<Option<Vec<CustomThe
 fn copy_builtin_theme_template(app: tauri::AppHandle, theme_id: String) -> Result<Vec<CustomTheme>, String> {
     let app_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     let themes_dir = app_dir.join("themes");
-    if !themes_dir.exists() {
-        std::fs::create_dir_all(&themes_dir).map_err(|e| e.to_string())?;
-    }
+    write_builtin_theme_template(&themes_dir, &theme_id)?;
+    load_custom_themes(app)
+}
 
-    let (filename, content) = match theme_id.as_str() {
+// 把內建主題寫成 `<id>-custom.css` 範本。不依賴 AppHandle，方便單元測試。
+// 同名檔已存在時回 Err、不覆寫——那多半是使用者改過的自訂主題（對齊 import_theme_file）。
+fn write_builtin_theme_template(themes_dir: &std::path::Path, theme_id: &str) -> Result<(), String> {
+    // 先驗 id 再動檔案系統：未知 id（含 "../x" 這類路徑字串）不建立任何目錄或檔案。
+    let (filename, content) = match theme_id {
         "vol-de-nuit" => ("vol-de-nuit-custom.css", r#"/* Theme Name: 暗夜飛行 (自訂版) */
 html[data-theme="vol-de-nuit-custom"] {
   --bg: #14161f;
@@ -803,10 +808,57 @@ html[data-theme="inkstone-custom"] {
         _ => return Err("Unknown built-in theme template".to_string()),
     };
 
-    let target_file = themes_dir.join(filename);
-    let _ = std::fs::write(target_file, content);
+    std::fs::create_dir_all(themes_dir).map_err(|e| e.to_string())?;
 
-    load_custom_themes(app)
+    let target = themes_dir.join(filename);
+
+    // 先寫進本次呼叫私有的暫存檔，寫完整了才發布到 target。整個函式對 target 只做
+    // 一次 hard_link，從不對它刪除、寫入、截斷或改名——就算有別的行程在這段期間把
+    // 使用者的檔放到 target，也不會被我們動到。
+    //
+    // 暫存檔名含 pid、時間與行程內遞增序號：cargo test 在同一行程內平行呼叫時 pid 相同，
+    // 靠序號保證不撞名。開頭的點讓它是隱藏檔；副檔名是 .tmp 不是 .css，而
+    // load_custom_themes 只讀副檔名 css 的檔，萬一殘留也不會被當成主題。
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let tmp = themes_dir.join(format!(".{filename}.{pid}-{nanos}-{seq}.tmp"));
+
+    // create_new 不覆寫任何既有檔。這裡的 AlreadyExists 代表暫存檔名撞到別的檔，
+    // 不是「主題已存在」，所以不轉成 already exists 訊息。
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+
+    // 之後所有清理都只刪 tmp：它是上面 create_new 剛建出來的，檔名含 pid、時間與序號，
+    // 只有本次呼叫知道，不可能是使用者的檔。不刪的話會留下截斷的隱藏檔。
+    // 刪除本身失敗不影響要回報的結果，一律忽略。
+    if let Err(e) = file.write_all(content.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    drop(file);
+
+    // 用 hard_link 發布：link(2) 在目的地已存在時失敗（EEXIST）、不覆寫，而且
+    // 「確認不存在＋建立」是同一個原子動作。rename 會直接覆寫既有的 target，不能用。
+    let published = std::fs::hard_link(&tmp, &target);
+    // 發布成功時 target 與 tmp 是同一個檔的兩個名字，刪 tmp 只移除暫存名、不影響 target；
+    // 刪不掉只會留下一個隱藏 .tmp，不影響功能。
+    let _ = std::fs::remove_file(&tmp);
+    match published {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(format!("Theme file '{filename}' already exists in themes directory"))
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1031,5 +1083,156 @@ mod tests {
         // \5c 5c 75 → 連續解碼後仍應收斂，不可無限迴圈或提早放棄
         let nested = r#"body { background: \5c 5c 75 rl(https://evil.example/x.png); }"#;
         assert!(!sanitize_theme_css(nested).contains("evil.example"));
+    }
+
+    // cargo test 預設平行跑，每個測試要有自己的暫存目錄；名稱帶 pid 避免與同機其他
+    // 測試行程互撞。上次中途 panic 留下的殘骸先清掉，確保從乾淨狀態開始。
+    fn fresh_test_dir(test_name: &str) -> PathBuf {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("plume-test-{test_name}-{pid}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    // 列出目錄下所有檔名（排序後），用來斷言「剛好只有這些檔」——
+    // 暫存檔沒清掉時，這裡會多出一個 .tmp。
+    fn list_file_names(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("讀不到目錄 {}: {e}", dir.display()))
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    // 發布步驟的「不覆寫」整個建立在這個系統行為上：hard_link 遇到既有的目的地必須失敗、
+    // 回 AlreadyExists，而且不動目的地的內容。這條證明的是本機 TMPDIR 所在檔案系統的行為，
+    // 換平台時它會先紅；但它驗不到 themes 目錄實際所在的檔案系統。不支援 hard link 的
+    // 檔案系統上，複製範本會一律回 Err，這是已知限制。
+    #[test]
+    fn hard_link_refuses_existing_destination() {
+        let base = fresh_test_dir("hard_link_refuses_existing_destination");
+        std::fs::create_dir_all(&base).unwrap();
+        let a = base.join("a");
+        let b = base.join("b");
+        std::fs::write(&a, "A").unwrap();
+        std::fs::write(&b, "B").unwrap();
+
+        let result = std::fs::hard_link(&a, &b);
+        let b_after = std::fs::read_to_string(&b).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+
+        let err = result.expect_err("目的地已存在時 hard_link 應失敗");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "錯誤種類不對: {err}");
+        assert_eq!(b_after, "B", "hard_link 改動了既有的目的地");
+    }
+
+    // 範本的 selector 必須等於檔名去掉 .css：load_custom_themes 用 file stem 當主題 id，
+    // 兩者對不上，套用主題時 CSS 一條都不會命中。也確認 themes 目錄不存在時會自己建。
+    #[test]
+    fn builtin_template_writes_into_missing_dir() {
+        let base = fresh_test_dir("builtin_template_writes_into_missing_dir");
+        let themes_dir = base.join("themes");
+        for id in ["vol-de-nuit", "inkstone"] {
+            assert_eq!(write_builtin_theme_template(&themes_dir, id), Ok(()), "{id} 寫入失敗");
+            let path = themes_dir.join(format!("{id}-custom.css"));
+            let written = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{id} 的範本檔沒寫出來: {e}"));
+            let selector = format!(r#"html[data-theme="{id}-custom"]"#);
+            assert!(written.contains(&selector), "{id} 範本的 selector 與檔名不符");
+        }
+        assert_eq!(
+            list_file_names(&themes_dir),
+            ["inkstone-custom.css", "vol-de-nuit-custom.css"],
+            "themes 目錄有多餘的檔（暫存檔沒清掉？）"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 使用者改過的自訂主題被「複製為範本」整份蓋掉是資料遺失，而且沒有任何提示。
+    // 斷言內容全等而非 contains：部分覆寫或附加都算失守。
+    #[test]
+    fn builtin_template_does_not_overwrite_existing_file() {
+        let base = fresh_test_dir("builtin_template_does_not_overwrite_existing_file");
+        let themes_dir = base.join("themes");
+        std::fs::create_dir_all(&themes_dir).unwrap();
+        let target = themes_dir.join("vol-de-nuit-custom.css");
+        let user_css = "/* Theme Name: 我改過的暗夜 */\nhtml[data-theme=\"vol-de-nuit-custom\"] { --bg: #123456; }\n";
+        std::fs::write(&target, user_css).unwrap();
+
+        let result = write_builtin_theme_template(&themes_dir, "vol-de-nuit");
+        let err = result.expect_err("既有檔案時應回 Err");
+        assert!(err.contains("already exists"), "錯誤訊息不對: {err}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), user_css, "使用者的檔案被改動");
+        assert_eq!(
+            list_file_names(&themes_dir),
+            ["vol-de-nuit-custom.css"],
+            "themes 目錄有多餘的檔（暫存檔沒清掉？）"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 舊版用 `let _ =` 吞掉寫入錯誤，寫失敗照樣回 Ok，前端以為複製成功卻找不到檔案。
+    #[test]
+    fn builtin_template_reports_write_failure() {
+        let base = fresh_test_dir("builtin_template_reports_write_failure");
+        std::fs::create_dir_all(&base).unwrap();
+        let not_a_dir = base.join("themes");
+        std::fs::write(&not_a_dir, "i am a file, not a directory").unwrap();
+
+        assert!(
+            write_builtin_theme_template(&not_a_dir, "vol-de-nuit").is_err(),
+            "themes_dir 是一般檔案時應回 Err"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // theme_id 來自前端 IPC 參數，不可信。未知 id 必須在碰檔案系統之前就被擋下，
+    // 尤其 "../x" 這類字串不能被拿去組路徑、寫到 themes 目錄之外。
+    #[test]
+    fn builtin_template_rejects_unknown_id_without_touching_fs() {
+        let base = fresh_test_dir("builtin_template_rejects_unknown_id_without_touching_fs");
+        let themes_dir = base.join("themes");
+        for id in ["office-97", "../vol-de-nuit"] {
+            assert_eq!(
+                write_builtin_theme_template(&themes_dir, id),
+                Err("Unknown built-in theme template".to_string()),
+                "{id} 應被拒絕"
+            );
+            assert!(!themes_dir.exists(), "{id} 被拒絕後 themes 目錄不該被建立");
+            assert!(
+                !base.join("vol-de-nuit-custom.css").exists(),
+                "{id} 寫到 themes 目錄之外"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 守「建立範本檔失敗被吞掉」的回歸：若有人把 create_new/write_all 那段改回
+    // `let _ = std::fs::write(...)` 再回 Ok，builtin_template_reports_write_failure 照樣綠——
+    // 它在 create_dir_all 就失敗，走不到寫檔那一步。這條讓 themes_dir 是已存在的唯讀目錄，
+    // create_dir_all 會成功，失敗一定發生在目錄裡建檔的時候（現行實作是建立暫存檔那一步）。
+    #[cfg(unix)]
+    #[test]
+    fn builtin_template_reports_open_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = fresh_test_dir("builtin_template_reports_open_failure");
+        let themes_dir = base.join("themes");
+        std::fs::create_dir_all(&themes_dir).unwrap();
+        std::fs::set_permissions(&themes_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = write_builtin_theme_template(&themes_dir, "vol-de-nuit");
+        let leaked = themes_dir.join("vol-de-nuit-custom.css").exists();
+
+        // 先把權限改回來再列目錄、清理；斷言放在清理之後，斷言失敗時也不會在暫存目錄留下唯讀殘骸。
+        let _ = std::fs::set_permissions(&themes_dir, std::fs::Permissions::from_mode(0o755));
+        let names = list_file_names(&themes_dir);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(result.is_err(), "唯讀目錄寫不進範本時應回 Err");
+        assert!(!leaked, "寫入失敗卻在目錄裡留下 vol-de-nuit-custom.css");
+        assert!(names.is_empty(), "寫入失敗後 themes 目錄應是空的，實際有: {names:?}");
     }
 }
