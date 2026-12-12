@@ -6,6 +6,24 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 
 ## [Unreleased]
 
+### Added
+
+- The settings panel has a new "Custom Themes" row with two buttons. Until now, adding a custom theme meant opening the themes folder and dropping a file in by hand
+- "Import Theme File…" picks a `.css` file, copies it into the themes folder and switches to it. If the file is copied but cannot be loaded (for example, it is not UTF-8 encoded), you get a notice instead of nothing happening
+- "Copy Current Theme as Template" takes the colors and fonts of the Night Flight or Inkstone theme you are using, writes them to `vol-de-nuit-custom.css` / `inkstone-custom.css`, and opens the themes folder so you can edit the file. It does not switch to the template: a template holds colors and fonts only, without the built-in themes' paper texture, dial, seal and other details, so it would look plainer than the original
+- Templates exist for Night Flight and Inkstone only. While Office 97 or a custom theme is active, "Copy Current Theme as Template" is disabled; with "Auto", it copies whichever of the two is currently showing
+- Importing refuses to overwrite: if the themes folder already has a file with that name, you get an error and the file is left alone. Copying a template is stricter: "make sure no such file exists" and "write the file" are one indivisible step, so even a file another program writes under that name at the same instant is never overwritten. Template file names are fixed, so a file with the same name is most likely a custom theme you have already edited. Both report a failed write as a failure instead of passing for success
+
+### Changed
+
+- Read mode's column width now follows the reading font size. It used to be capped at 800px, so a larger font only meant fewer words per line, never a wider page. It is now 56em: about 868px at the default 15.5px, about 1344px at 24px. Compose mode keeps its 800px cap
+- Secondary buttons in the settings panel now look disabled when they are (for example, while an update check is running)
+
+### Known limitations
+
+- Importing has a tiny window between its same-name check and the write: if another program creates a file with that name in exactly that instant, the file is overwritten. Copying a template has no such window
+- "Copy Current Theme as Template" needs a file system with hard link support to guarantee it never overwrites. The themes folder lives on the system disk, so this rarely matters; on a drive without hard links, such as FAT or exFAT, copying always reports an error
+
 ## [0.16.1] - 2026-07-28
 
 The app is byte-for-byte the same experience as 0.16.0. This release exists for one reason: so that Apple Silicon users can actually download an installer.

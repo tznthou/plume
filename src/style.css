@@ -1918,6 +1918,22 @@ html[data-theme="inkstone"] .settings-card {
   gap: 8px;
 }
 
+.settings-row-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.settings-stack-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-stack-group .settings-btn-secondary {
+  width: 100%;
+}
+
 .settings-version-group {
   display: flex;
   align-items: center;
@@ -1937,9 +1953,14 @@ html[data-theme="inkstone"] .settings-card {
   transform: none !important;
 }
 
-.settings-btn-secondary:hover {
+.settings-btn-secondary:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.settings-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .settings-update-status {
