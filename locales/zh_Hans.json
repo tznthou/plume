@@ -98,7 +98,7 @@
     "importThemeFailedTitle": "导入主题失败",
     "importThemeFailedMessage": "无法导入主题文件：{error}",
     "importThemeNotLoadedTitle": "无法加载主题",
-    "importThemeNotLoadedMessage": "主题文件已复制到主题文件夹，但无法加载。请确认它是 UTF-8 编码、扩展名为小写 .css；可以在主题文件夹中修改或删除此文件。",
+    "importThemeNotLoadedMessage": "主题文件已复制到主题文件夹，但无法加载。请确认它是 UTF-8 编码、扩展名为小写 .css，并且没有用 @import 或网址加载外部资源；可以在主题文件夹中修改或删除此文件。",
     "copyThemeTemplateFailedTitle": "创建模板失败",
     "copyThemeTemplateFailedMessage": "无法创建主题模板：{error}",
     "renderErrorMessage": "渲染发生错误（下次输入会自动重试）：{error}",

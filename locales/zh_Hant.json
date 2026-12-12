@@ -98,7 +98,7 @@
     "importThemeFailedTitle": "匯入主題失敗",
     "importThemeFailedMessage": "無法匯入主題檔：{error}",
     "importThemeNotLoadedTitle": "無法載入主題",
-    "importThemeNotLoadedMessage": "主題檔已複製進主題資料夾，但無法載入。請確認它是 UTF-8 編碼、副檔名為小寫 .css；可以在主題資料夾裡修正或刪除這個檔案。",
+    "importThemeNotLoadedMessage": "主題檔已複製進主題資料夾，但無法載入。請確認它是 UTF-8 編碼、副檔名為小寫 .css，而且沒有用 @import 或網址載入外部資源；可以在主題資料夾裡修正或刪除這個檔案。",
     "copyThemeTemplateFailedTitle": "建立範本失敗",
     "copyThemeTemplateFailedMessage": "無法建立主題範本：{error}",
     "renderErrorMessage": "渲染發生錯誤（下次輸入會自動重試）：{error}",

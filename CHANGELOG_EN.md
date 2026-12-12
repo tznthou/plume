@@ -9,7 +9,7 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 ### Added
 
 - The settings panel has a new "Custom Themes" row with two new buttons; "Open Themes Folder", previously in the "Design" row, has moved here too, so the "Design" row no longer wraps in the English and Japanese interfaces. Until now, adding a custom theme meant opening the themes folder and dropping a file in by hand
-- "Import Theme File…" picks a `.css` file, copies it into the themes folder and switches to it. If the file is copied but cannot be loaded (for example, it is not UTF-8 encoded), you get a notice instead of nothing happening
+- "Import Theme File…" picks a `.css` file, copies it into the themes folder and switches to it. If the file is copied but cannot be loaded (for example, it is not UTF-8 encoded, or it loads external resources with `@import` or URLs), you get a notice instead of nothing happening
 - "Copy Current Theme as Template" takes the colors and fonts of the Night Flight or Inkstone theme you are using, writes them to `vol-de-nuit-custom.css` / `inkstone-custom.css`, and opens the themes folder so you can edit the file. It does not switch to the template: a template holds colors and fonts only, without the built-in themes' paper texture, dial, seal and other details, so it would look plainer than the original
 - Templates exist for Night Flight and Inkstone only. While Office 97 or a custom theme is active, "Copy Current Theme as Template" is disabled; with "Auto", it copies whichever of the two is currently showing
 - Importing refuses to overwrite: if the themes folder already has a file with that name, you get an error and the file is left alone. Copying a template is stricter: "make sure no such file exists" and "write the file" are one indivisible step, so even a file another program writes under that name at the same instant is never overwritten. Template file names are fixed, so a file with the same name is most likely a custom theme you have already edited. Both report a failed write as a failure instead of passing for success
@@ -23,6 +23,8 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 ### Fixed
 
 - After switching the interface language, the update check result in the settings panel (checking, up to date, new version available, check failed) now switches to the new language too. It used to stay in the language that was active when you pressed "Check for Updates"
+- Custom themes in the themes folder that load external resources with `@import` or URLs no longer appear in the theme list. The safety check rejects such a theme as a whole, yet it used to stay listed, and choosing it left the interface without a theme
+- If such a theme was already selected, the app now falls back to Night Flight at startup instead of opening without a theme every time
 
 ### Known limitations
 

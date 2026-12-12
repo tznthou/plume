@@ -671,6 +671,35 @@ html[data-theme="office-97"] #btn-settings::before {
 }
 "#;
 
+fn scan_custom_themes(themes_dir: &std::path::Path) -> Vec<CustomTheme> {
+    let mut themes = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(themes_dir) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("css") {
+                if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
+                    if let Ok(raw_css) = std::fs::read_to_string(&path) {
+                        // 被淨化器整份拒絕的主題沒有任何 CSS，列進清單的話，
+                        // 前端會切到一個沒有配色的主題。
+                        if has_external_reference(&raw_css) {
+                            continue;
+                        }
+                        let name = parse_theme_name(&raw_css, id);
+                        themes.push(CustomTheme {
+                            id: id.to_string(),
+                            name,
+                            css_content: sanitize_theme_css(&raw_css),
+                            file_path: path.to_string_lossy().into_owned(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    themes.sort_by(|a, b| a.id.cmp(&b.id));
+    themes
+}
+
 #[tauri::command]
 fn load_custom_themes(app: tauri::AppHandle) -> Result<Vec<CustomTheme>, String> {
     let app_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
@@ -692,27 +721,7 @@ fn load_custom_themes(app: tauri::AppHandle) -> Result<Vec<CustomTheme>, String>
         let _ = std::fs::write(&office_path, TEMPLATE_OFFICE_97);
     }
 
-    let mut themes = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&themes_dir) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("css") {
-                if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
-                    if let Ok(raw_css) = std::fs::read_to_string(&path) {
-                        let name = parse_theme_name(&raw_css, id);
-                        themes.push(CustomTheme {
-                            id: id.to_string(),
-                            name,
-                            css_content: sanitize_theme_css(&raw_css),
-                            file_path: path.to_string_lossy().into_owned(),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    themes.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(themes)
+    Ok(scan_custom_themes(&themes_dir))
 }
 
 #[tauri::command]
@@ -1234,5 +1243,23 @@ mod tests {
         assert!(result.is_err(), "唯讀目錄寫不進範本時應回 Err");
         assert!(!leaked, "寫入失敗卻在目錄裡留下 vol-de-nuit-custom.css");
         assert!(names.is_empty(), "寫入失敗後 themes 目錄應是空的，實際有: {names:?}");
+    }
+
+    // 被拒的主題列進清單，前端會切到沒有配色的主題；這條鎖定「被拒的檔不進清單、合法的照常進」。
+    #[test]
+    fn scan_skips_themes_rejected_by_sanitizer() {
+        let base = fresh_test_dir("scan_skips_themes_rejected_by_sanitizer");
+        let themes_dir = base.join("themes");
+        std::fs::create_dir_all(&themes_dir).unwrap();
+        let good_css = "html[data-theme=\"good\"] { --bg: #000; }";
+        let bad_css = "@import url(\"https://fonts.googleapis.com/css2?family=Inter\");\nhtml[data-theme=\"bad\"] { --bg: #000; }";
+        std::fs::write(themes_dir.join("good.css"), good_css).unwrap();
+        std::fs::write(themes_dir.join("bad.css"), bad_css).unwrap();
+
+        let themes = scan_custom_themes(&themes_dir);
+        let ids: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["good"], "被淨化器拒絕的主題進了清單");
+        assert_eq!(themes[0].css_content, good_css, "合法 CSS 被改動");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

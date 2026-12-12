@@ -86,7 +86,7 @@ flowchart TB
 | 冊移除 | `invoke("delete_codex_folder", { path })` | `allow-delete-codex-folder`（自訂 command；canonicalize 後從 approved-roots 白名單移除並持久化。**不刪磁碟上的任何檔案**——冊是唯讀掛載，移除只是收回授權） |
 | 語言包載入 | `invoke("load_locales")` | `allow-load-locales`（自訂 command；讀 `app_local_data_dir/locales/*.json` 全部檔案。zh_Hant/en/zh_Hans/ja 四份**僅在不存在時**種下編譯期內嵌的內容——既有使用者的 disk 語言包因此不會被新版覆寫） |
 | 開啟語言包資料夾 | `invoke("open_locales_dir")` | `allow-open-locales-dir`（自訂 command；`tauri_plugin_opener::open_path` free function——它收 `AsRef<Path>` 保留原始 path bytes，而 `OpenerExt::open_path` 收 `Into<String>`，非 UTF-8 路徑會被 lossy 轉成開不到的路徑） |
-| 自訂主題載入 | `invoke("load_custom_themes")` | `allow-load-custom-themes`（自訂 command；讀 `app_local_data_dir/themes/*.css`，**每份都過 `sanitize_theme_css`**；首次執行種下三個範本。見下方「自訂主題 CSS」） |
+| 自訂主題載入 | `invoke("load_custom_themes")` | `allow-load-custom-themes`（自訂 command；讀 `app_local_data_dir/themes/*.css`，**每份都過 `sanitize_theme_css`，偵測到外部參照的檔不列入回傳清單**；首次執行種下三個範本。見下方「自訂主題 CSS」） |
 | 開啟主題資料夾 | `invoke("open_themes_dir")` | `allow-open-themes-dir`（自訂 command；同 `open_locales_dir` 的 free function 理由） |
 | 匯入主題檔 | `invoke("import_theme_file")` | `allow-import-theme-file`（自訂 command；Rust 持有 CSS 檔 dialog，複製進 themes/。**同名已存在則報錯不覆寫**） |
 | 複製內建主題為範本 | `invoke("copy_builtin_theme_template", { themeId })` | `allow-copy-builtin-theme-template`（自訂 command；寫出 `<theme>-custom.css`。**目標檔已存在則回傳錯誤、不覆寫**（使用者可能改過它），寫入失敗也回傳錯誤（指寫入當下回報的錯誤；關檔或 fsync 時才回報的延遲錯誤，例如網路檔案系統超出配額，不在此保證內）。需要支援 hard link 的檔案系統：先寫入隱藏暫存檔，再以硬連結發布以確保不覆寫；不支援 hard link 時一律回傳錯誤。範本是 UX 不是安全機制——惡意主題作者不會遵守範本，防線在載入前的強制檢查） |
@@ -153,7 +153,7 @@ interface DocState {
 interface CustomTheme {
   id: string;              // 檔名去副檔名
   name: string;            // CSS 註解 /* Theme Name: X */ 解析，缺則用 id
-  cssContent: string;      // 已過 sanitize_theme_css；偵測到外連時為空字串
+  cssContent: string;      // 已過 sanitize_theme_css；偵測到外連的檔不會出現在清單裡
   filePath: string;
 }
 
@@ -182,7 +182,7 @@ interface RecentStore {
 | 權限最小化 | capabilities 僅宣告上表權限；fs scope 不開全域路徑 |
 | 冊列舉授權 | `pick_codex_root` 由 Rust 持有 dialog 並核准 canonical root；`list_codex_files` 只列 approved-roots 內的冊。白名單存於 app local data 私有檔，不經前端可寫 store 或 fs scope |
 | 連結外開 | 預覽區連結一律 opener 走系統瀏覽器，webview 不導航至外部 URL |
-| 自訂主題 CSS | `sanitize_theme_css` **偵測到外部資源參照就整份拒絕**（回傳空字串），不做就地清除——清除要求本函式對 CSS 的理解與瀏覽器 tokenizer 完全一致，任何落差都是繞過。前一版就地改寫被四種形式穿透（註解前綴 `@import`、`\75 rl()`、`\5c 75` 二階 escape、單斜線 `https:/host`），且改寫本身會破壞合法 CSS（`content: "\22"` 被解成裸引號後打亂字串邊界）。偵測在解碼視圖上做：移除註解 → escape 解到 fixpoint → 剔除 `data:` URI（SVG data: 免防但要剔除以免誤殺）。判斷失準只會偏向拒絕載入（fail-close）；Rust 端 19 個攻擊 payload 迴歸測試鎖定 |
+| 自訂主題 CSS | `sanitize_theme_css` **偵測到外部資源參照就整份拒絕**（回傳空字串），不做就地清除——清除要求本函式對 CSS 的理解與瀏覽器 tokenizer 完全一致，任何落差都是繞過。前一版就地改寫被四種形式穿透（註解前綴 `@import`、`\75 rl()`、`\5c 75` 二階 escape、單斜線 `https:/host`），且改寫本身會破壞合法 CSS（`content: "\22"` 被解成裸引號後打亂字串邊界）。偵測在解碼視圖上做：移除註解 → escape 解到 fixpoint → 剔除 `data:` URI（SVG data: 免防但要剔除以免誤殺）。判斷失準只會偏向拒絕載入（fail-close）；Rust 端 19 個攻擊 payload 迴歸測試鎖定；被拒的檔不列入 `load_custom_themes` 的回傳清單，否則前端會切到一個沒有 CSS 的主題 |
 | Modal 焦點 | 掛 `aria-modal="true"` 的浮層必須真的關住焦點（`dialog-focus`）。宣告 modal 卻讓 Tab 走得出去，等於對輔助技術謊報：螢幕閱讀器照著把背景藏起來，鍵盤卻還站在那裡 |
 
 ## 錯誤處理標準
