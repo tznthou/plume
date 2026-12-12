@@ -6,6 +6,8 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-12
+
 ### Security
 
 - Three Rust dependencies are updated to versions that fix published security advisories: cookie 0.18.1 → 0.18.4 (RUSTSEC-2026-0594), serde_json 1.0.150 → 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659), url 2.5.8 → 2.5.9 (RUSTSEC-2026-0592). The supply chain check (cargo audit) flagged these advisories while v0.17.0 was being released; v0.16.1 and v0.17.0 both ship the old versions
