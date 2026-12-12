@@ -28,6 +28,7 @@ Plume splits reading and writing into three modes — Compose (immersive writing
 | **Three-way switch (Compose / Split / Read)** | A segmented toolbar control: Compose hides the preview and centers the editor; Split is the side-by-side panes; Read is full-width reading (preview centered, its width scaling with the reading font size). Existing files open in Read, new files in Compose, and Cmd/Ctrl+E jumps to Compose |
 | **Table of contents** | In read mode, click "TOC" to open a sidebar TOC listing h1–h6 headings with hierarchical indentation. Click any heading to scroll to it; updates automatically on each edit |
 | **Fullscreen reading** | Hides the toolbar and status bar, leaving just content and scrolling. Exit with the ✕ button at top-right or Escape; the TOC stays usable |
+| **External links** | Clicking an `http://` or `https://` link in the preview opens it in your default browser, so the app never navigates away from your document. `#` anchors (such as footnote references) scroll smoothly within the preview |
 | **Drag & drop / folders** | Drop a `.md` to open it; drop a folder to auto-discover and open its README.md — toss a project folder onto Plume and see its README instantly |
 | **File association** | Right-click a `.md` in Finder → Open With → Plume, or make Plume the default. Double-clicking another `.md` while Plume is running loads it in the same window |
 | **Recent files** | Last 10 files survive restarts, file-access permissions included |
@@ -40,6 +41,7 @@ Plume splits reading and writing into three modes — Compose (immersive writing
 | **Multi-tab editing** | Open several `.md` files at once — tab switching, closing, dirty-state indicators (dot). Each tab keeps its own undo/redo stack, cursor position, and selection; switching away and back never loses edit history. `⌘⇧[` / `⌘⇧]` cycle through tabs and `⌘W` closes the current one, so writing never has to reach for the mouse. Closing the window confirms each unsaved tab individually |
 | **CodeMirror 6 editor** | Line numbers, Markdown syntax highlighting, search & replace, undo/redo; CJK input methods tested — composition never breaks mid-character |
 | **Live preview** | In Split, the preview updates within 50ms of typing |
+| **Synced scrolling** | In Split, scrolling the editor moves the preview to the same proportional position. One-way: scrolling the preview leaves the editor where it is |
 | **Context menu** | Right-click in the editor: Cut/Copy/Paste/Select All. Right-click in the preview: Copy/Select All. Replaces the native context menu and blocks the browser Reload that would destroy in-memory content |
 | **Focus mode** `⌘⇧F` | Only the paragraph under the cursor stays fully visible; the rest fades out. Paragraph boundaries follow blank lines and track the cursor as it moves; available in Compose only |
 | **Typewriter mode** `⌘T` | The cursor line stays pinned to the vertical center of the screen while text scrolls up; even the top of the document can be centered — a Compose-only tool |
@@ -120,7 +122,7 @@ flowchart LR
 | mermaid | 11.x | Diagram rendering (lazy-loaded, `securityLevel: "strict"`) |
 | DOMPurify | 3.x | XSS sanitization of rendered output (non-negotiable, see SPEC) |
 | Tauri Plugins | 2.x | dialog / fs / store / persisted-scope / opener |
-| Vitest | 4.x | Unit tests (99 of them — rendering pipeline, Codex tree, themes, settings, tabs, focus management, i18n) |
+| Vitest | 4.x | Unit tests (133 of them — rendering pipeline, Codex tree, themes, settings, tabs, focus management, i18n) |
 
 > Front matter hiding uses a regex strip ahead of `render()` rather than `markdown-it-front-matter` — that package has an edge case where a document starting with `---` but never closing it gets swallowed whole.
 
