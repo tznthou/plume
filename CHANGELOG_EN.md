@@ -6,6 +6,8 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-12
+
 ### Added
 
 - The settings panel has a new "Custom Themes" row with two new buttons; "Open Themes Folder", previously in the "Design" row, has moved here too, so the "Design" row no longer wraps in the English and Japanese interfaces. Until now, adding a custom theme meant opening the themes folder and dropping a file in by hand
