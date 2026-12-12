@@ -22,9 +22,10 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     steps:
       # persist-credentials 預設是 true——checkout 會把 GITHUB_TOKEN 寫進磁碟留給後續 step。
-      # 三個 job 都不靠 git 憑證做事（tauri-action 走 octokit + GITHUB_TOKEN 環境變數、
-      # publish 走 gh api 同一個變數、這裡完全沒有 git 操作），留著只是讓 npm postinstall
-      # 與 cargo build script 這類第三方程式碼多一個能撿到 token 的地方。三處一律關掉。
+      # 四個 job 都不靠 git 憑證做事（tauri-action 走 octokit + GITHUB_TOKEN 環境變數、
+      # publish 走 gh api 同一個變數、這裡完全沒有 git 操作；create-release 的 checkout
+      # 只是讀檔比對版號，同樣沒有 git 操作），留著只是讓 npm postinstall
+      # 與 cargo build script 這類第三方程式碼多一個能撿到 token 的地方。四處一律關掉。
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -52,6 +53,50 @@ jobs:
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # 版號或 CHANGELOG 對不上就在這裡停下，不建出 draft。少了這關，兩份 CHANGELOG 都缺段落時
+      # 要到 publish 才出 warning、照樣發布，release notes 只剩安裝說明；只缺一份則完全沒有提示。
+      - name: "Preflight: versions and CHANGELOG match the tag"
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          fail=0
+
+          check_version() {
+            if [ "$2" != "$VERSION" ]; then
+              echo "::error::$1 的版號是 ${2:-（讀不到）}，tag 版號是 $VERSION。"
+              fail=1
+            fi
+          }
+          # 只看 [package] 段：遇到任何段標題就重設旗標，後面 [dependencies] 等段的 version 不會被抓到。
+          cargo_version() {
+            awk '
+              /^\[/ { in_pkg = ($0 ~ /^\[package\]/); next }
+              in_pkg && /^[[:space:]]*version[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit }
+            ' src-tauri/Cargo.toml
+          }
+          check_version package.json "$(jq -r .version package.json)"
+          check_version src-tauri/tauri.conf.json "$(jq -r .version src-tauri/tauri.conf.json)"
+          check_version src-tauri/Cargo.toml "$(cargo_version)"
+
+          # 用字面字串比對行首、不用 regex：版號裡的 . 不會變成萬用字元，
+          # ] 又緊接在版號後面，所以 v0.17 與 v0.17.10 都不會被 ## [0.17.1] 滿足。
+          for f in CHANGELOG.md CHANGELOG_EN.md; do
+            if ! awk -v h="## [$VERSION]" 'index($0, h) == 1 { found = 1; exit } END { exit (found ? 0 : 1) }' "$f"; then
+              echo "::error::$f 找不到以「## [$VERSION]」開頭的版號標題。"
+              fail=1
+            fi
+          done
+
+          if [ "$fail" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Preflight passed for $VERSION"
+
       - name: Create or reuse draft release
         id: create
         env:
