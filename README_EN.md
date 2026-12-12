@@ -26,12 +26,12 @@ Plume splits reading and writing into three modes — Compose (immersive writing
 | Feature | What it does |
 |---------|--------------|
 | **Three-way switch (Compose / Split / Read)** | A segmented toolbar control: Compose hides the preview and centers the editor; Split is the side-by-side panes; Read is full-width reading (preview centered, its width scaling with the reading font size). Existing files open in Read, new files in Compose, and Cmd/Ctrl+E jumps to Compose |
-| **Table of contents** | In read mode, click "目錄" to open a sidebar TOC listing h1–h6 headings with hierarchical indentation. Click any heading to scroll to it; updates automatically on each edit |
+| **Table of contents** | In read mode, click "TOC" to open a sidebar TOC listing h1–h6 headings with hierarchical indentation. Click any heading to scroll to it; updates automatically on each edit |
 | **Fullscreen reading** | Hides the toolbar and status bar, leaving just content and scrolling. Exit with the ✕ button at top-right or Escape; the TOC stays usable |
 | **Drag & drop / folders** | Drop a `.md` to open it; drop a folder to auto-discover and open its README.md — toss a project folder onto Plume and see its README instantly |
 | **File association** | Right-click a `.md` in Finder → Open With → Plume, or make Plume the default. Double-clicking another `.md` while Plume is running loads it in the same window |
 | **Recent files** | Last 10 files survive restarts, file-access permissions included |
-| **Codex (folders)** | Open a whole folder as a "Codex": the sidebar lists every `.md` underneath in a nested tree — click to open, mount several codices at once and switch via a dropdown, with each switch re-listing to reflect changes on disk. Read-only browsing — creating/deleting/renaming is left to your file manager; the app never takes directory write access. Open it from the toolbar "冊" button or File ▸ Open Codex Folder |
+| **Codex (folders)** | Open a whole folder as a "Codex": the sidebar lists every `.md` underneath in a nested tree — click to open, mount several codices at once and switch via a dropdown, with each switch re-listing to reflect changes on disk. Read-only browsing — creating/deleting/renaming is left to your file manager; the app never takes directory write access. Open it from the toolbar "Codex" button or File ▸ Open Codex Folder |
 
 ### Writing
 
