@@ -173,8 +173,15 @@ export async function runUpdateCheckUI(): Promise<void> {
   }
 }
 
+export function setCopyThemeTemplateEnabled(enabled: boolean): void {
+  const btn = document.querySelector<HTMLButtonElement>("#btn-copy-theme-template");
+  if (btn) btn.disabled = !enabled;
+}
+
 export function initSettings(options?: {
   onOpenThemesFolder?: () => void;
+  onImportTheme?: () => void;
+  onCopyThemeTemplate?: () => void;
 }): void {
   overlay = document.querySelector<HTMLElement>("#settings-overlay");
   const btnSettings = document.querySelector<HTMLButtonElement>("#btn-settings");
@@ -182,6 +189,8 @@ export function initSettings(options?: {
   const versionEl = document.querySelector<HTMLElement>("#app-version");
   const btnCheckUpdate = document.querySelector<HTMLButtonElement>("#btn-check-update");
   const btnOpenThemes = document.querySelector<HTMLButtonElement>("#btn-open-themes");
+  const btnImportTheme = document.querySelector<HTMLButtonElement>("#btn-import-theme");
+  const btnCopyThemeTemplate = document.querySelector<HTMLButtonElement>("#btn-copy-theme-template");
 
   if (versionEl) {
     void getAppVersion().then((ver) => {
@@ -201,6 +210,14 @@ export function initSettings(options?: {
 
   btnOpenThemes?.addEventListener("click", () => {
     options?.onOpenThemesFolder?.();
+  });
+
+  btnImportTheme?.addEventListener("click", () => {
+    options?.onImportTheme?.();
+  });
+
+  btnCopyThemeTemplate?.addEventListener("click", () => {
+    options?.onCopyThemeTemplate?.();
   });
 
   overlay?.addEventListener("click", (e) => {

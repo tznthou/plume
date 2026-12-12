@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { message } from "@tauri-apps/plugin-dialog";
 import { getContent, getLineCount, getScrollDOM, initEditor, onChange, reconfigureFocus, reconfigureTypewriter, remeasure } from "./editor";
 import { focusExtension } from "./focus-mode";
 import { typewriterExtension } from "./typewriter";
@@ -32,7 +33,22 @@ import {
 } from "./file";
 import { getRecent } from "./recent";
 import { initCodex, openCodexFolder, restoreCodices, importCodexFolder, deleteCurrentCodex } from "./codex";
-import { currentChoice, getCustomThemes, initTheme, onThemeChange, openThemesFolder, setTheme } from "./theme";
+import {
+  addedThemeIds,
+  copyBuiltinThemeTemplate,
+  currentChoice,
+  currentTheme,
+  getCustomThemes,
+  importThemeFile,
+  initTheme,
+  isBuiltinTheme,
+  loadCustomThemesFromBackend,
+  onThemeChange,
+  openThemesFolder,
+  setTheme,
+  templateSourceFor,
+  type CustomTheme,
+} from "./theme";
 import { currentFont, decreaseSize, increaseSize, initReadingPrefs, resetSize, setFont } from "./reading-prefs";
 import { initContextMenu } from "./context-menu";
 import { initStatusbar, setDirty, updateStats } from "./statusbar";
@@ -40,7 +56,7 @@ import { initToc, updateToc } from "./toc";
 import { initMenu, isFocusActive, isTypewriterActive, resetWritingToolsMenu, setWritingToolsEnabled, updateModeMenu, updateThemeMenu, type Mode } from "./menu";
 import { toggleShortcuts, hideShortcuts, clearShortcutsOverlay } from "./shortcuts";
 import { initI18n, t, currentLanguage, setLanguage, getAvailableLanguages, onLanguageChange } from "./i18n";
-import { initSettings, hideSettings } from "./settings";
+import { initSettings, hideSettings, setCopyThemeTemplateEnabled } from "./settings";
 
 const editorEl = document.querySelector<HTMLElement>("#editor")!;
 const previewEl = document.querySelector<HTMLElement>("#preview")!;
@@ -50,8 +66,13 @@ initPreview(previewEl, getScrollDOM());
 initToc(document.querySelector<HTMLElement>("#toc")!, previewEl);
 initCodex(document.querySelector<HTMLElement>("#codex")!);
 initStatusbar();
+// 匯入主題檔／複製範本進行中：再按任一顆直接忽略，避免連按開出兩個檔案對話框，
+// 或第二次複製必定撞名。宣告放在 initSettings 之前，按鈕 handler 讀它時不會落在 TDZ。
+let themeFileActionBusy = false;
 initSettings({
   onOpenThemesFolder: () => void openThemesFolder(),
+  onImportTheme: () => void importThemeAndSwitch(),
+  onCopyThemeTemplate: () => void copyTemplateAndReveal(),
 });
 onDirtyChange(setDirty); // dirty 指示：03 指針垂落 / 05 硃砂印
 onLoad((kind) => {
@@ -176,6 +197,85 @@ function refreshThemeUI(): void {
   themeSelect.append(openOpt);
 
   themeSelect.value = current;
+  refreshCopyTemplateButton();
+}
+
+// 「複製目前主題為範本」只在解析後的主題是暗夜飛行或硯台時可按
+function refreshCopyTemplateButton(): void {
+  setCopyThemeTemplateEnabled(templateSourceFor(currentTheme()) !== null);
+}
+
+async function switchToTheme(id: string): Promise<void> {
+  await setTheme(id);
+  update(render(getContent(), getActiveTab().path, true));
+  updateThemeMenu(id);
+  refreshThemeUI(); // 下拉選中新主題，並刷新複製按鈕狀態
+}
+
+async function importThemeAndSwitch(): Promise<void> {
+  if (themeFileActionBusy) return;
+  themeFileActionBusy = true;
+  try {
+    // 先跟磁碟同步再拍快照：自訂主題清單沒有熱重載，session 中手動刪檔或丟檔都不會反映，
+    // 快照會過期。刪掉舊檔再匯入同名檔時，新檔的 id 還留在過期快照裡，會被誤判成沒載入。
+    // 自己會吞掉錯誤，不另外 try
+    await loadCustomThemesFromBackend();
+    // 使用中的自訂主題檔若已在磁碟上被刪，同步會拿掉它的 CSS，而 style.css 沒有 :root 預設變數，
+    // 不退回介面會變成沒有主題的樣子（就算接著取消對話框也一樣）。退回規則比照 initTheme
+    const choice = currentChoice();
+    if (!isBuiltinTheme(choice) && !getCustomThemes().some((theme) => theme.id === choice)) {
+      await switchToTheme("vol-de-nuit");
+    }
+    const before = [...getCustomThemes()];
+    let after: CustomTheme[] | null;
+    try {
+      after = await importThemeFile();
+    } catch (e) {
+      await message(t("dialogs.importThemeFailedMessage", { error: String(e) }), {
+        title: t("dialogs.importThemeFailedTitle"),
+        kind: "error",
+      });
+      return;
+    }
+    if (!after) return; // 使用者取消對話框
+    const added = addedThemeIds(before, after);
+    if (added.length === 1) {
+      await switchToTheme(added[0]);
+    } else if (added.length === 0) {
+      // 檔案已複製進主題資料夾卻沒被載入（非 UTF-8，或副檔名不是小寫 css），不能毫無回饋
+      await message(t("dialogs.importThemeNotLoadedMessage"), {
+        title: t("dialogs.importThemeNotLoadedTitle"),
+        kind: "warning",
+      });
+    }
+    // 兩個以上：檔案對話框開著的時候，有人丟檔進主題資料夾，分不出哪個是剛匯入的。
+    // 不切換也不提示，清單已由 onThemeChange 刷新
+  } finally {
+    themeFileActionBusy = false;
+  }
+}
+
+// 範本只有一組 CSS 變數，內建主題綁在 html[data-theme="vol-de-nuit"／"inkstone"] 上的規則
+// 對 *-custom 全部失效，切過去外觀會當場變樣；所以成功後不切換，改成打開主題資料夾讓使用者去改
+async function copyTemplateAndReveal(): Promise<void> {
+  if (themeFileActionBusy) return;
+  const source = templateSourceFor(currentTheme());
+  if (!source) return;
+  themeFileActionBusy = true;
+  try {
+    try {
+      await copyBuiltinThemeTemplate(source);
+    } catch (e) {
+      await message(t("dialogs.copyThemeTemplateFailedMessage", { error: String(e) }), {
+        title: t("dialogs.copyThemeTemplateFailedTitle"),
+        kind: "error",
+      });
+      return;
+    }
+    await openThemesFolder(); // 自己會 catch 錯誤
+  } finally {
+    themeFileActionBusy = false;
+  }
 }
 
 themeSelect?.addEventListener("change", () => {
@@ -187,6 +287,7 @@ themeSelect?.addEventListener("change", () => {
     void setTheme(val).then(() => {
       update(render(getContent(), getActiveTab().path, true));
       updateThemeMenu(val);
+      refreshCopyTemplateButton(); // 這條路徑不經過 refreshThemeUI
     });
   }
 });

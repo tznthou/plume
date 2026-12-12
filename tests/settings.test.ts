@@ -33,6 +33,8 @@ beforeEach(() => {
           <option value="inkstone">硯台</option>
           <option value="auto">自動</option>
         </select>
+        <button id="btn-import-theme">匯入主題檔…</button>
+        <button id="btn-copy-theme-template">複製目前主題為範本</button>
         <select id="lang-list"></select>
         <span id="app-version"></span>
         <button id="btn-check-update">檢查更新</button>
@@ -144,5 +146,38 @@ describe("settings module", () => {
 
     const closed = settings.hideSettings();
     expect(closed).toBe(true);
+  });
+
+  it("test_initSettings_themeButtons_eachFiresOnlyItsOwnCallback", async () => {
+    const settings = await loadSettingsModule();
+    const onImportTheme = vi.fn();
+    const onCopyThemeTemplate = vi.fn();
+    settings.initSettings({ onImportTheme, onCopyThemeTemplate });
+
+    document.querySelector<HTMLButtonElement>("#btn-import-theme")!.click();
+    expect(onImportTheme).toHaveBeenCalledTimes(1);
+    expect(onCopyThemeTemplate).not.toHaveBeenCalled();
+
+    document.querySelector<HTMLButtonElement>("#btn-copy-theme-template")!.click();
+    expect(onCopyThemeTemplate).toHaveBeenCalledTimes(1);
+    expect(onImportTheme).toHaveBeenCalledTimes(1); // 沒被另一顆按鈕連帶觸發
+  });
+
+  it("test_setCopyThemeTemplateEnabled_toggle_setsDisabled", async () => {
+    const settings = await loadSettingsModule();
+    const btn = document.querySelector<HTMLButtonElement>("#btn-copy-theme-template")!;
+
+    settings.setCopyThemeTemplateEnabled(false);
+    expect(btn.disabled).toBe(true);
+
+    settings.setCopyThemeTemplateEnabled(true);
+    expect(btn.disabled).toBe(false);
+  });
+
+  it("test_setCopyThemeTemplateEnabled_buttonMissing_doesNotThrow", async () => {
+    const settings = await loadSettingsModule();
+    document.querySelector("#btn-copy-theme-template")!.remove();
+
+    expect(() => settings.setCopyThemeTemplateEnabled(false)).not.toThrow();
   });
 });

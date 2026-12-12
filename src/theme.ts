@@ -37,6 +37,31 @@ export function isBuiltinTheme(name: string): boolean {
   return name === "vol-de-nuit" || name === "inkstone" || name === "office-97" || name === "auto";
 }
 
+export type TemplateSource = "vol-de-nuit" | "inkstone";
+
+// resolvedTheme 要傳 currentTheme() 的值（解析後的主題，「自動」已落到 vol-de-nuit／inkstone）。
+// 只有這兩個內建主題能當範本來源；office-97、auto、自訂 id、空字串都回 null。
+export function templateSourceFor(resolvedTheme: string): TemplateSource | null {
+  if (resolvedTheme === "vol-de-nuit" || resolvedTheme === "inkstone") return resolvedTheme;
+  return null;
+}
+
+// 回傳 after 有、before 沒有的 id，順序照 after，同一個 id 只列一次。
+// 呼叫端（匯入流程）依數量分流：
+// - 零個：檔案已複製進主題資料夾卻沒被載入（load_custom_themes 跳過非 UTF-8 的檔案，
+//   副檔名也只認小寫 css）。
+// - 兩個以上：呼叫端拍 before 前已先跟磁碟同步，剩下的情境只有檔案對話框開著的時候，
+//   有人丟檔進主題資料夾，分不出哪個是剛匯入的。預設範本在啟動時就重種了，
+//   before 本來就含它們，不是這個情境。
+export function addedThemeIds(before: readonly CustomTheme[], after: readonly CustomTheme[]): string[] {
+  const known = new Set(before.map((t) => t.id));
+  const added: string[] = [];
+  for (const t of after) {
+    if (!known.has(t.id) && !added.includes(t.id)) added.push(t.id);
+  }
+  return added;
+}
+
 export function injectCustomThemeStyles(themes: CustomTheme[]): void {
   if (typeof document === "undefined") return;
   let styleEl = document.getElementById("plume-custom-themes") as HTMLStyleElement | null;
