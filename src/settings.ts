@@ -128,14 +128,58 @@ export async function checkForUpdates(): Promise<{
   }
 }
 
+type UpdateStatus =
+  | { kind: "checking" }
+  | { kind: "failed" }
+  | { kind: "upToDate" }
+  | { kind: "hasUpdate"; version: string; url: string };
+
+// 只記狀態不記字串：切換語言時才能用新語言重畫，不會卡在檢查當下的語言
+let lastUpdateStatus: UpdateStatus | null = null;
+
+function renderUpdateStatus(statusEl: HTMLElement, status: UpdateStatus): void {
+  statusEl.hidden = false;
+
+  if (status.kind === "hasUpdate") {
+    statusEl.className = "settings-update-status has-update";
+
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = t("ui.newVersionAvailable", { version: status.version });
+
+    const downloadBtn = document.createElement("button");
+    downloadBtn.type = "button";
+    downloadBtn.id = "btn-download-update";
+    downloadBtn.className = "btn-update-download";
+    downloadBtn.textContent = t("ui.downloadUpdate");
+    const targetUrl = status.url;
+    downloadBtn.addEventListener("click", () => {
+      openUrl(targetUrl).catch((e) => {
+        window.open(targetUrl, "_blank");
+        console.error(e);
+      });
+    });
+    // 整批替換：重畫幾次都只留一顆下載鈕，舊按鈕連同 listener 一起丟掉
+    statusEl.replaceChildren(msgSpan, downloadBtn);
+    return;
+  }
+
+  statusEl.className = "settings-update-status";
+  const key =
+    status.kind === "checking"
+      ? "ui.checkingUpdate"
+      : status.kind === "failed"
+        ? "ui.checkUpdateFailed"
+        : "ui.upToDate";
+  statusEl.textContent = t(key);
+}
+
 export async function runUpdateCheckUI(): Promise<void> {
   const statusEl = document.querySelector<HTMLElement>("#update-status");
   const checkBtn = document.querySelector<HTMLButtonElement>("#btn-check-update");
   if (!statusEl) return;
 
-  statusEl.hidden = false;
-  statusEl.className = "settings-update-status";
-  statusEl.textContent = t("ui.checkingUpdate");
+  lastUpdateStatus = { kind: "checking" };
+  renderUpdateStatus(statusEl, lastUpdateStatus);
   if (checkBtn) checkBtn.disabled = true;
 
   const res = await checkForUpdates();
@@ -143,34 +187,27 @@ export async function runUpdateCheckUI(): Promise<void> {
   if (checkBtn) checkBtn.disabled = false;
 
   if (res.error) {
-    statusEl.textContent = t("ui.checkUpdateFailed");
-    return;
-  }
-
-  if (res.hasUpdate && res.latestVersion) {
-    statusEl.className = "settings-update-status has-update";
-    statusEl.innerHTML = "";
-
-    const msgSpan = document.createElement("span");
-    msgSpan.textContent = t("ui.newVersionAvailable", { version: res.latestVersion });
-    statusEl.appendChild(msgSpan);
-
-    const downloadBtn = document.createElement("button");
-    downloadBtn.type = "button";
-    downloadBtn.id = "btn-download-update";
-    downloadBtn.className = "btn-update-download";
-    downloadBtn.textContent = t("ui.downloadUpdate");
-    const targetUrl = res.downloadUrl || GITHUB_LATEST_RELEASE_URL;
-    downloadBtn.addEventListener("click", () => {
-      openUrl(targetUrl).catch((e) => {
-        window.open(targetUrl, "_blank");
-        console.error(e);
-      });
-    });
-    statusEl.appendChild(downloadBtn);
+    lastUpdateStatus = { kind: "failed" };
+  } else if (res.hasUpdate && res.latestVersion) {
+    lastUpdateStatus = {
+      kind: "hasUpdate",
+      version: res.latestVersion,
+      url: res.downloadUrl || GITHUB_LATEST_RELEASE_URL,
+    };
   } else {
-    statusEl.textContent = t("ui.upToDate");
+    lastUpdateStatus = { kind: "upToDate" };
   }
+  // 結果在 fetch 回來時才翻譯，檢查途中切過語言也會用切換後的語言畫
+  renderUpdateStatus(statusEl, lastUpdateStatus);
+}
+
+// i18n 的 onLanguageChange 只收一個 callback（main.ts 已佔用），所以由 main.ts 呼叫這裡，
+// settings 不自己註冊，免得蓋掉 main.ts 的選單重建
+export function refreshUpdateStatusText(): void {
+  if (!lastUpdateStatus) return;
+  const statusEl = document.querySelector<HTMLElement>("#update-status");
+  if (!statusEl) return;
+  renderUpdateStatus(statusEl, lastUpdateStatus);
 }
 
 export function setCopyThemeTemplateEnabled(enabled: boolean): void {

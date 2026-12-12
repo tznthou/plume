@@ -13,6 +13,21 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (url: string) => tauriMocks.openUrl(url),
 }));
 
+// 「update status re-translation」要真的切語言：i18n 的 setLanguage 會把選擇存進
+// plugin-store，這裡換成記憶體假 store，不碰 Tauri IPC。
+// 其他測試走不到 getStore()（只有 setLanguage／initI18n 會呼叫），t() 只讀記憶體裡的語言包，不受這個 mock 影響。
+const storeMocks = vi.hoisted(() => ({
+  fakeStore: {
+    get: vi.fn(),
+    set: vi.fn(() => Promise.resolve()),
+    save: vi.fn(() => Promise.resolve()),
+  },
+}));
+
+vi.mock("@tauri-apps/plugin-store", () => ({
+  load: vi.fn(() => Promise.resolve(storeMocks.fakeStore)),
+}));
+
 async function loadSettingsModule() {
   vi.resetModules();
   return await import("../src/settings");
@@ -179,5 +194,223 @@ describe("settings module", () => {
     document.querySelector("#btn-copy-theme-template")!.remove();
 
     expect(() => settings.setCopyThemeTemplateEnabled(false)).not.toThrow();
+  });
+});
+
+// 更新狀態文字是檢查當下用 t() 畫進 #update-status 的；切語言後要靠 refreshUpdateStatusText()
+// 依目前語言重畫。正式環境由 main.ts 的 onLanguageChange 呼叫它，這裡不載 main.ts，
+// 直接切 i18n 語言再手動呼叫。
+describe("update status re-translation", () => {
+  const DOWNLOAD_URL =
+    "https://github.com/tznthou/plume/releases/download/v0.12.0/Plume_0.12.0_aarch64.dmg";
+
+  function okResponse(data: unknown): Response {
+    return { ok: true, json: () => Promise.resolve(data) } as Response;
+  }
+
+  function stubNewVersionAvailable(): void {
+    tauriMocks.getVersion.mockResolvedValue("0.11.0");
+    vi.stubGlobal("fetch", vi.fn(() =>
+      Promise.resolve(okResponse({
+        tag_name: "v0.12.0",
+        // 只放一個資產：getDirectDownloadUrl 依平台挑檔，只有一個 .dmg 時每條路都落到這個網址
+        assets: [{ name: "Plume_0.12.0_aarch64.dmg", browser_download_url: DOWNLOAD_URL }],
+      }))
+    ));
+  }
+
+  function stubUpToDate(): void {
+    tauriMocks.getVersion.mockResolvedValue("0.12.0");
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(okResponse({ tag_name: "v0.12.0" }))));
+  }
+
+  function stubCheckFailed(): void {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("network down"))));
+  }
+
+  // fetch 回傳一個由測試手動 resolve 的 Promise，讓檢查停在「進行中」；回傳值是放行函式
+  function stubPendingUpToDate(): () => void {
+    tauriMocks.getVersion.mockResolvedValue("0.12.0");
+    let resolveFetch!: (res: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      resolveFetch = resolve;
+    });
+    vi.stubGlobal("fetch", vi.fn(() => pending));
+    return () => resolveFetch(okResponse({ tag_name: "v0.12.0" }));
+  }
+
+  async function switchLanguage(lang: string): Promise<void> {
+    // 必須在 loadSettingsModule() 之後呼叫：resetModules 後第一個載入 i18n 的是 settings，
+    // 這時 import 拿到的才是 settings 的 t() 讀的同一個實例
+    const i18n = await import("../src/i18n");
+    await i18n.setLanguage(lang);
+  }
+
+  function getStatusEl(): HTMLElement {
+    return document.querySelector<HTMLElement>("#update-status")!;
+  }
+
+  it("test_refreshUpdateStatusText_neverChecked_leavesStatusUntouched", async () => {
+    const settings = await loadSettingsModule();
+    await switchLanguage("en");
+    const statusEl = getStatusEl();
+
+    expect(() => settings.refreshUpdateStatusText()).not.toThrow();
+    expect(statusEl.hidden).toBe(true);
+    expect(statusEl.className).toBe("");
+    expect(statusEl.innerHTML).toBe("");
+  });
+
+  it("test_refreshUpdateStatusText_noStatusElement_doesNotThrow", async () => {
+    const settings = await loadSettingsModule();
+    getStatusEl().remove();
+
+    expect(() => settings.refreshUpdateStatusText()).not.toThrow();
+  });
+
+  it("test_refreshUpdateStatusText_statusElementRemovedAfterCheck_doesNotThrow", async () => {
+    stubNewVersionAvailable();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    getStatusEl().remove();
+    await switchLanguage("en");
+
+    expect(() => settings.refreshUpdateStatusText()).not.toThrow();
+  });
+
+  it("test_refreshUpdateStatusText_upToDate_rendersCurrentLanguageText", async () => {
+    stubUpToDate();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+
+    expect(getStatusEl().textContent).toBe("You are using the latest version");
+  });
+
+  it("test_refreshUpdateStatusText_upToDate_keepsVisibleAndPlainClass", async () => {
+    stubUpToDate();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+
+    const statusEl = getStatusEl();
+    expect(statusEl.hidden).toBe(false);
+    expect(statusEl.className).toBe("settings-update-status");
+  });
+
+  it("test_refreshUpdateStatusText_failed_rendersCurrentLanguageText", async () => {
+    stubCheckFailed();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+
+    expect(getStatusEl().textContent).toBe("Failed to check for updates");
+  });
+
+  it("test_refreshUpdateStatusText_newVersion_rendersSpanAndButtonInCurrentLanguage", async () => {
+    stubNewVersionAvailable();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+
+    // 用 childNodes 而非 children：殘留的舊文字節點也要算進來
+    const nodes = Array.from(getStatusEl().childNodes) as HTMLElement[];
+    expect(nodes).toHaveLength(2);
+    const [msg, btn] = nodes;
+    expect(msg.tagName).toBe("SPAN");
+    expect(msg.textContent).toBe("New version available: v0.12.0");
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn.id).toBe("btn-download-update");
+    expect(btn.className).toBe("btn-update-download");
+    expect((btn as HTMLButtonElement).type).toBe("button");
+    expect(btn.textContent).toBe("Download Update");
+  });
+
+  it("test_refreshUpdateStatusText_newVersion_keepsVisibleAndHasUpdateClass", async () => {
+    stubNewVersionAvailable();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+
+    const statusEl = getStatusEl();
+    expect(statusEl.hidden).toBe(false);
+    expect(statusEl.className).toBe("settings-update-status has-update");
+  });
+
+  it("test_refreshUpdateStatusText_calledRepeatedly_keepsSingleDownloadButton", async () => {
+    stubNewVersionAvailable();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+    settings.refreshUpdateStatusText();
+    settings.refreshUpdateStatusText();
+
+    expect(getStatusEl().querySelectorAll("#btn-download-update")).toHaveLength(1);
+  });
+
+  it("test_refreshUpdateStatusText_newVersion_downloadButtonOpensSameUrl", async () => {
+    stubNewVersionAvailable();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    await switchLanguage("en");
+    settings.refreshUpdateStatusText();
+
+    getStatusEl().querySelector<HTMLButtonElement>("#btn-download-update")!.click();
+
+    // 次數也要對：重畫時若沿用舊按鈕又多掛一個 listener，點一下會開兩次
+    expect(tauriMocks.openUrl).toHaveBeenCalledTimes(1);
+    expect(tauriMocks.openUrl).toHaveBeenCalledWith(DOWNLOAD_URL);
+  });
+
+  it("test_refreshUpdateStatusText_whileChecking_rendersCheckingInCurrentLanguage", async () => {
+    const resolveFetch = stubPendingUpToDate();
+    const settings = await loadSettingsModule();
+    const checking = settings.runUpdateCheckUI(); // 故意不 await：停在 fetch 還沒回來
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+
+    expect(getStatusEl().textContent).toBe("Checking for updates…");
+    resolveFetch();
+    await checking;
+  });
+
+  it("test_runUpdateCheckUI_languageSwitchedMidCheck_rendersResultInNewLanguage", async () => {
+    const resolveFetch = stubPendingUpToDate();
+    const settings = await loadSettingsModule();
+    const checking = settings.runUpdateCheckUI(); // 故意不 await：停在 fetch 還沒回來
+    await switchLanguage("en");
+    settings.refreshUpdateStatusText();
+
+    resolveFetch();
+    await checking;
+
+    expect(getStatusEl().textContent).toBe("You are using the latest version");
+  });
+
+  it("test_refreshUpdateStatusText_checkButtonDisabled_leavesDisabledUntouched", async () => {
+    stubUpToDate();
+    const settings = await loadSettingsModule();
+    await settings.runUpdateCheckUI();
+    // 檢查結束後按鈕是 enabled；手動設成跟狀態不一致的 disabled，重畫只要寫過它就會被看出來
+    const checkBtn = document.querySelector<HTMLButtonElement>("#btn-check-update")!;
+    checkBtn.disabled = true;
+    await switchLanguage("en");
+
+    settings.refreshUpdateStatusText();
+
+    expect(checkBtn.disabled).toBe(true);
   });
 });

@@ -56,7 +56,7 @@ import { initToc, updateToc } from "./toc";
 import { initMenu, isFocusActive, isTypewriterActive, resetWritingToolsMenu, setWritingToolsEnabled, updateModeMenu, updateThemeMenu, type Mode } from "./menu";
 import { toggleShortcuts, hideShortcuts, clearShortcutsOverlay } from "./shortcuts";
 import { initI18n, t, currentLanguage, setLanguage, getAvailableLanguages, onLanguageChange } from "./i18n";
-import { initSettings, hideSettings, setCopyThemeTemplateEnabled } from "./settings";
+import { initSettings, hideSettings, setCopyThemeTemplateEnabled, refreshUpdateStatusText } from "./settings";
 
 const editorEl = document.querySelector<HTMLElement>("#editor")!;
 const previewEl = document.querySelector<HTMLElement>("#preview")!;
@@ -370,6 +370,7 @@ onLanguageChange(() => {
   clearShortcutsOverlay();
   refreshLangUI();
   renderTabs();
+  refreshUpdateStatusText();
 });
 
 void Promise.all([initI18n(), initTheme(), initReadingPrefs()]).then(() => {
