@@ -13,6 +13,8 @@ flowchart TB
         file["file.ts<br/>open / save / saveAs / exportHtml<br/>DocState（path / dirty）"]
         recent["recent.ts<br/>最近檔案清單"]
         codex["codex.ts<br/>冊：資料夾檔案樹"]
+        i18n["i18n.ts<br/>語言包載入 / 即時切換"]
+        theme["theme.ts<br/>佈景主題 + 自訂主題載入"]
     end
     subgraph RustCore["Rust 核心（src-tauri）"]
         dialog["plugin-dialog"]
@@ -20,13 +22,17 @@ flowchart TB
         store["plugin-store"]
         pscope["plugin-persisted-scope"]
         opener["plugin-opener"]
-        cmd["自訂 command<br/>grant_scope / get_opened_urls / list_codex_files / pick_codex_root"]
+        cmd["自訂 command（11 個）<br/>檔案：grant_scope / get_opened_urls<br/>冊：pick_codex_root / list_codex_files / delete_codex_folder<br/>i18n：load_locales / open_locales_dir<br/>主題：load_custom_themes / open_themes_dir / import_theme_file / copy_builtin_theme_template"]
     end
     editor -- "updateListener<br/>debounce 50ms" --> renderer --> preview
-    main --> editor & file & recent & codex
+    main --> editor & file & recent & codex & i18n & theme
     file -- IPC --> dialog & fs
-    main -- "grant_scope<br/>get_opened_urls" --> cmd
+    main -- "get_opened_urls<br/>open_locales_dir" --> cmd
+    file -- "grant_scope" --> cmd
     codex -- "pick_codex_root / list_codex_files<br/>唯讀列舉，不授權 fs scope" --> cmd
+    codex -- "delete_codex_folder<br/>從核准清單移除冊 root" --> cmd
+    i18n -- "load_locales" --> cmd
+    theme -- "load_custom_themes / open_themes_dir<br/>import_theme_file / copy_builtin_theme_template" --> cmd
     cmd -- "fs_scope().allow_file()" --> fs
     recent -- IPC --> store
     preview -- IPC --> opener
@@ -172,7 +178,7 @@ interface RecentStore {
 | 防線 | 實作 |
 |------|------|
 | 輸出消毒 | 所有 `render()` 輸出必過 DOMPurify，預設白名單，此環節**不可被任何功能繞過**（含匯出 HTML）。Mermaid SVG 不經 DOMPurify 二次處理（foreignObject 衝突），安全靠 mermaid `securityLevel: "strict"`（內部 DOMPurify + HTML encode），post-render 用 `cloneNode(true)` 剝除 `addEventListener` 綁定 |
-| CSP | `tauri.conf.json` 設定：`default-src 'self'; img-src 'self' asset: https: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com`；不允許遠端 script。style/font 僅白名單 Google Fonts 兩域（主題字體），script-src 仍鎖 'self' |
+| CSP | `tauri.conf.json` 設定：`default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' asset: http://asset.localhost https://asset.localhost https: data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com`；不允許遠端 script。style/font 僅白名單 Google Fonts 兩域（主題字體），script-src 仍鎖 'self' |
 | 權限最小化 | capabilities 僅宣告上表權限；fs scope 不開全域路徑 |
 | 冊列舉授權 | `pick_codex_root` 由 Rust 持有 dialog 並核准 canonical root；`list_codex_files` 只列 approved-roots 內的冊。白名單存於 app local data 私有檔，不經前端可寫 store 或 fs scope |
 | 連結外開 | 預覽區連結一律 opener 走系統瀏覽器，webview 不導航至外部 URL |
