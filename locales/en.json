@@ -98,7 +98,7 @@
     "importThemeFailedTitle": "Theme Import Failed",
     "importThemeFailedMessage": "Could not import the theme file: {error}",
     "importThemeNotLoadedTitle": "Theme Could Not Be Loaded",
-    "importThemeNotLoadedMessage": "The theme file was copied into the themes folder but could not be loaded. Make sure it is UTF-8 encoded with a lowercase .css extension; you can fix or delete it in the themes folder.",
+    "importThemeNotLoadedMessage": "The theme file was copied into the themes folder but could not be loaded. Make sure it is UTF-8 encoded with a lowercase .css extension and does not load external resources with @import or URLs; you can fix or delete it in the themes folder.",
     "copyThemeTemplateFailedTitle": "Template Creation Failed",
     "copyThemeTemplateFailedMessage": "Could not create the theme template: {error}",
     "renderErrorMessage": "Render error (will retry automatically on next input): {error}",

@@ -98,7 +98,7 @@
     "importThemeFailedTitle": "テーマを読み込めませんでした",
     "importThemeFailedMessage": "テーマファイルを読み込めません：{error}",
     "importThemeNotLoadedTitle": "テーマをロードできませんでした",
-    "importThemeNotLoadedMessage": "テーマファイルはテーマフォルダにコピーされましたが、ロードできませんでした。ファイルが UTF-8 でエンコードされ、拡張子が小文字の .css であることを確認してください。テーマフォルダでこのファイルを修正または削除できます。",
+    "importThemeNotLoadedMessage": "テーマファイルはテーマフォルダにコピーされましたが、ロードできませんでした。ファイルが UTF-8 でエンコードされ、拡張子が小文字の .css であること、@import や URL で外部リソースを読み込んでいないことを確認してください。テーマフォルダでこのファイルを修正または削除できます。",
     "copyThemeTemplateFailedTitle": "テンプレートの作成に失敗しました",
     "copyThemeTemplateFailedMessage": "テーマテンプレートを作成できません：{error}",
     "renderErrorMessage": "レンダリングエラーが発生しました（次の入力時に自動で再試行します）：{error}",
