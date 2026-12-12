@@ -1821,7 +1821,7 @@ html[data-theme="inkstone"] .shortcuts-card {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 24px 28px;
-  max-width: 380px;
+  max-width: 480px;
   width: 90%;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
   transform: scale(0.96);
@@ -1910,12 +1910,6 @@ html[data-theme="inkstone"] .settings-card {
   border: 1px solid var(--line);
   border-radius: 6px;
   max-width: 160px;
-}
-
-.settings-theme-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .settings-row-stacked {
