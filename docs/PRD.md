@@ -82,11 +82,11 @@
 | F-06 | 匯出 HTML | 自帶樣式的獨立 HTML 檔 | P1 |
 | F-07 | 最近檔案 | 最近 10 筆，跨 session 有效 | P1 |
 | F-08 | 外部連結外開 | 預覽區點擊 http(s) 連結用系統瀏覽器開啟，不在 app 內導航 | P1 |
-| B-01 | Dark mode 跟隨系統 | 三態主題（Night Flight/Inkstone/Auto）跟隨系統明暗 + 閱讀字型/大小偏好 | Done |
+| B-01 | Dark mode 跟隨系統 | 四態主題（Night Flight/Inkstone/Office 97/Auto）跟隨系統明暗 + 閱讀字型/大小偏好 | Done |
 | B-02 | 原生選單列 | Plume/File/Edit/View/Help 原生選單 + ⌘/ 快捷鍵提示浮層 | Done |
-| B-03 | 多分頁 | 同時編輯多個文件 | Backlog |
+| B-03 | 多分頁 | 同時編輯多個文件 | Done |
 | B-04 | 超大檔優化 | >1MB 文件的增量渲染（屆時再評估 Rust 端解析） | Backlog |
-| B-05 | 拖放開檔 | 拖 `.md` 到視窗開啟 | Backlog |
+| B-05 | 拖放開檔 | 拖 `.md` 到視窗開啟 | Done |
 | B-06 | 寫作三態（撰／參／閱） | 工具列三段切換：撰＝沉浸寫（隱藏預覽、編輯器置中，Focus/Typewriter 限此態）／參＝分欄對照／閱＝全幅沉浸讀；體現「讀寫雙主」定位 | Done |
 | B-07 | 冊（Codex）檔案管理 | 開啟資料夾為「冊」，側邊欄樹狀瀏覽 `.md` 並可切換多個冊；唯讀列舉（新增 Rust 列舉 command，不開目錄 fs scope），點檔沿用 per-file 授權；新增／刪除／重命名交給系統檔案總管 | Done |
 
