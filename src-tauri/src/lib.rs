@@ -121,16 +121,17 @@ fn walk(dir: &std::path::Path, depth: usize, out: &mut Vec<String>) {
 const APPROVED_ROOTS_FILE: &str = "codex_roots.json";
 
 // 私有白名單檔路徑：app_local_data_dir/codex_roots.json（不在任何 fs scope 內，XSS 不可碰）。
-fn approved_roots_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+fn approved_roots_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_local_data_dir()
-        .ok()
         .map(|dir| dir.join(APPROVED_ROOTS_FILE))
+        .map_err(|e| e.to_string())
 }
 
 // 啟動載入白名單：檔不存在 / 不可讀 / JSON 損毀一律回空集合（fail-safe）。
+// 正因為壞檔等於清空所有冊的授權，寫入端必須保證不會留下寫一半的檔（見 persist_approved_roots）。
 fn load_approved_roots(app: &tauri::AppHandle) -> HashSet<PathBuf> {
-    let Some(path) = approved_roots_path(app) else {
+    let Ok(path) = approved_roots_path(app) else {
         return HashSet::new();
     };
     let Ok(bytes) = std::fs::read(&path) else {
@@ -141,21 +142,34 @@ fn load_approved_roots(app: &tauri::AppHandle) -> HashSet<PathBuf> {
         .unwrap_or_default()
 }
 
-// best-effort 持久化：寫前 create_dir_all（首次目錄不存在）；寫失敗不阻斷（下次 pick 再寫）。
-fn persist_approved_roots(app: &tauri::AppHandle, roots: &HashSet<PathBuf>) {
-    let Some(path) = approved_roots_path(app) else {
-        return;
-    };
+// 持久化白名單。用 replace_atomically 而不是直接覆寫：直接寫到一半被 kill 會留下截斷的
+// JSON，下次啟動 load_approved_roots 讀成空集合，使用者所有冊的授權一次清光。
+// 任何一步失敗都回 Err——舊版吞掉錯誤，使用者以為冊已核准，重啟後卻消失。
+fn persist_approved_roots(path: &std::path::Path, roots: &HashSet<PathBuf>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let list: Vec<String> = roots
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    if let Ok(json) = serde_json::to_vec(&list) {
-        let _ = std::fs::write(&path, json);
-    }
+    let json = serde_json::to_vec(&list).map_err(|e| e.to_string())?;
+    replace_atomically(path, &json).map_err(|e| e.to_string())
+}
+
+// 在副本上套用變更、寫檔，寫成功才把副本換進 set。寫失敗時 set 一點都不動，
+// 記憶體與磁碟維持同一個舊狀態：不會有「這次執行看似已核准、重啟就消失」的冊，
+// 也不會有「看似已移除、重啟又復活」的冊。不依賴 AppHandle，方便單元測試。
+fn update_roots(
+    set: &mut HashSet<PathBuf>,
+    path: &std::path::Path,
+    change: impl FnOnce(&mut HashSet<PathBuf>),
+) -> Result<(), String> {
+    let mut next = set.clone();
+    change(&mut next);
+    persist_approved_roots(path, &next)?;
+    *set = next;
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -180,11 +194,14 @@ async fn pick_codex_root(app: tauri::AppHandle) -> Result<Option<CodexPick>, Str
     if !canonical.is_dir() {
         return Err("Selected path is not a folder".into());
     }
+    // 白名單寫不進磁碟就不核准、不列舉：回 Err 讓前端顯示錯誤，而不是給一個重啟就失效的冊。
+    let roots_path = approved_roots_path(&app)?;
     {
         let state = app.state::<ApprovedRoots>();
         let mut set = state.0.lock().unwrap();
-        set.insert(canonical.clone());
-        persist_approved_roots(&app, &set);
+        update_roots(&mut set, &roots_path, |s| {
+            s.insert(canonical.clone());
+        })?;
     }
     let mut files = Vec::new();
     walk(&canonical, 0, &mut files);
@@ -223,11 +240,9 @@ fn load_locales(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
         std::fs::create_dir_all(&locales_dir).map_err(|e| e.to_string())?;
     }
 
-    for &(filename, content) in SEEDS {
-        let path = locales_dir.join(filename);
-        if !path.exists() {
-            let _ = std::fs::write(&path, content);
-        }
+    // 一份種子寫不出來不該讓整個語言包載入失敗：印出原因，目錄裡已有的照常讀。
+    for err in seed_missing(&locales_dir, SEEDS) {
+        eprintln!("load_locales: failed to seed {err}");
     }
 
     // Read all JSON files in the locales directory
@@ -257,15 +272,18 @@ fn load_locales(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 async fn delete_codex_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
     let canonical = p.canonicalize().map_err(|e| e.to_string())?;
-    
-    // Remove from ApprovedRoots
+    let roots_path = approved_roots_path(&app)?;
+
+    // Remove from ApprovedRoots。寫檔失敗時 set 不變並回 Err：不然記憶體裡已移除、
+    // 磁碟上還在，重啟後這個冊會悄悄恢復授權。
     {
         let state = app.state::<ApprovedRoots>();
         let mut set = state.0.lock().unwrap();
-        set.remove(&canonical);
-        persist_approved_roots(&app, &set);
+        update_roots(&mut set, &roots_path, |s| {
+            s.remove(&canonical);
+        })?;
     }
-    
+
     Ok(())
 }
 
@@ -671,6 +689,14 @@ html[data-theme="office-97"] #btn-settings::before {
 }
 "#;
 
+// 首次啟動種進 themes 目錄的範本。檔名去掉 .css 就是主題 id，必須等於範本裡
+// html[data-theme="..."] 的值，否則套用時一條規則都不會命中。
+const THEME_SEEDS: &[(&str, &str)] = &[
+    ("emerald-forest.css", TEMPLATE_EMERALD_FOREST),
+    ("nordic-frost.css", TEMPLATE_NORDIC_FROST),
+    ("office-97.css", TEMPLATE_OFFICE_97),
+];
+
 fn scan_custom_themes(themes_dir: &std::path::Path) -> Vec<CustomTheme> {
     let mut themes = Vec::new();
     if let Ok(entries) = std::fs::read_dir(themes_dir) {
@@ -708,17 +734,9 @@ fn load_custom_themes(app: tauri::AppHandle) -> Result<Vec<CustomTheme>, String>
         std::fs::create_dir_all(&themes_dir).map_err(|e| e.to_string())?;
     }
 
-    let emerald_path = themes_dir.join("emerald-forest.css");
-    if !emerald_path.exists() {
-        let _ = std::fs::write(&emerald_path, TEMPLATE_EMERALD_FOREST);
-    }
-    let nordic_path = themes_dir.join("nordic-frost.css");
-    if !nordic_path.exists() {
-        let _ = std::fs::write(&nordic_path, TEMPLATE_NORDIC_FROST);
-    }
-    let office_path = themes_dir.join("office-97.css");
-    if !office_path.exists() {
-        let _ = std::fs::write(&office_path, TEMPLATE_OFFICE_97);
+    // 一份範本寫不出來不該讓整個主題清單載入失敗：印出原因，目錄裡已有的照常掃。
+    for err in seed_missing(&themes_dir, THEME_SEEDS) {
+        eprintln!("load_custom_themes: failed to seed {err}");
     }
 
     Ok(scan_custom_themes(&themes_dir))
@@ -819,55 +837,129 @@ html[data-theme="inkstone-custom"] {
 
     std::fs::create_dir_all(themes_dir).map_err(|e| e.to_string())?;
 
-    let target = themes_dir.join(filename);
-
-    // 先寫進本次呼叫私有的暫存檔，寫完整了才發布到 target。整個函式對 target 只做
-    // 一次 hard_link，從不對它刪除、寫入、截斷或改名——就算有別的行程在這段期間把
-    // 使用者的檔放到 target，也不會被我們動到。
-    //
-    // 暫存檔名含 pid、時間與行程內遞增序號：cargo test 在同一行程內平行呼叫時 pid 相同，
-    // 靠序號保證不撞名。開頭的點讓它是隱藏檔；副檔名是 .tmp 不是 .css，而
-    // load_custom_themes 只讀副檔名 css 的檔，萬一殘留也不會被當成主題。
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let tmp = themes_dir.join(format!(".{filename}.{pid}-{nanos}-{seq}.tmp"));
-
-    // create_new 不覆寫任何既有檔。這裡的 AlreadyExists 代表暫存檔名撞到別的檔，
-    // 不是「主題已存在」，所以不轉成 already exists 訊息。
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| e.to_string())?;
-
-    // 之後所有清理都只刪 tmp：它是上面 create_new 剛建出來的，檔名含 pid、時間與序號，
-    // 只有本次呼叫知道，不可能是使用者的檔。不刪的話會留下截斷的隱藏檔。
-    // 刪除本身失敗不影響要回報的結果，一律忽略。
-    if let Err(e) = file.write_all(content.as_bytes()) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-    drop(file);
-
-    // 用 hard_link 發布：link(2) 在目的地已存在時失敗（EEXIST）、不覆寫，而且
-    // 「確認不存在＋建立」是同一個原子動作。rename 會直接覆寫既有的 target，不能用。
-    let published = std::fs::hard_link(&tmp, &target);
-    // 發布成功時 target 與 tmp 是同一個檔的兩個名字，刪 tmp 只移除暫存名、不影響 target；
-    // 刪不掉只會留下一個隱藏 .tmp，不影響功能。
-    let _ = std::fs::remove_file(&tmp);
-    match published {
+    // publish_new 從不刪除、寫入、截斷或改名既有的同名檔，已存在時回 AlreadyExists。
+    match publish_new(themes_dir, filename, content.as_bytes()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             Err(format!("Theme file '{filename}' already exists in themes directory"))
         }
         Err(e) => Err(e.to_string()),
     }
+}
+
+// 原子寫入共用的暫存檔序號。cargo test 在同一行程內平行呼叫時 pid 相同、時間也可能相同，
+// 靠這個行程內遞增的序號保證暫存檔名不撞。
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// 暫存檔放在目標的同一個目錄：hard_link 與 rename 都不能跨檔案系統，同目錄才保證可行。
+// 檔名含 pid、時間與序號，只有本次呼叫知道。開頭的點讓它是隱藏檔；副檔名是 .tmp，
+// 而 load_locales 只讀 .json、scan_custom_themes 只讀 .css，萬一殘留也不會被當成語言包或主題。
+fn temp_path_for(dir: &std::path::Path, filename: &std::ffi::OsStr) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let mut name = std::ffi::OsString::from(".");
+    name.push(filename);
+    name.push(format!(".{pid}-{nanos}-{seq}.tmp"));
+    dir.join(name)
+}
+
+// 在 dir 裡建一個本次呼叫私有的暫存檔，寫完整並 sync 到磁碟後回傳它的路徑。
+// sync_all 放在發布之前：不然發布後斷電，目標檔名可能指向還沒落地的空內容。
+fn write_temp_file(
+    dir: &std::path::Path,
+    filename: &std::ffi::OsStr,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    let tmp = temp_path_for(dir, filename);
+
+    // create_new 不覆寫任何既有檔。這裡的 AlreadyExists 代表暫存檔名撞到別的檔，不是
+    // 「目標已存在」；改成 Other（訊息不變），呼叫端看到 AlreadyExists 就只會是發布那一步回的。
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                std::io::Error::other(e)
+            } else {
+                e
+            }
+        })?;
+
+    // 之後所有清理都只刪 tmp：它是上面 create_new 剛建出來的，檔名含 pid、時間與序號，
+    // 只有本次呼叫知道，不可能是使用者的檔。不刪的話會留下截斷的隱藏檔。
+    // 刪除本身失敗不影響要回報的結果，一律忽略。
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(file);
+    Ok(tmp)
+}
+
+// 只在 dir/filename 不存在時，把 bytes 完整地發布成這個檔。目標已存在時回
+// ErrorKind::AlreadyExists，目標一個位元組都不動。發布前內容已完整寫進暫存檔，
+// 中途被 kill 只會留下隱藏 .tmp，目標檔名不會指向寫一半的內容。
+//
+// 整個函式對目標只做一次 hard_link，從不對它刪除、寫入、截斷或改名——就算有別的行程
+// 在這段期間把使用者的檔放到目標，也不會被我們動到。
+fn publish_new(dir: &std::path::Path, filename: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = write_temp_file(dir, std::ffi::OsStr::new(filename), bytes)?;
+
+    // 用 hard_link 發布：link(2) 在目的地已存在時失敗（EEXIST）、不覆寫，而且
+    // 「確認不存在＋建立」是同一個原子動作。rename 會直接覆寫既有的目標，不能用。
+    let published = std::fs::hard_link(&tmp, dir.join(filename));
+    // 發布成功時目標與 tmp 是同一個檔的兩個名字，刪 tmp 只移除暫存名、不影響目標；
+    // 刪不掉只會留下一個隱藏 .tmp，不影響功能。
+    let _ = std::fs::remove_file(&tmp);
+    published
+}
+
+// 用 bytes 整份取代 path（不存在就建立）。讀者在任何時間點看到的只會是舊檔或完整的新檔：
+// 內容先寫進同目錄的暫存檔並 sync，再用 rename 一次換上。這裡要的就是覆寫，
+// 所以跟 publish_new 相反，用 rename 不用 hard_link。
+fn replace_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (Some(dir), Some(filename)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path has no parent directory or file name",
+        ));
+    };
+    let tmp = write_temp_file(dir, filename, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        // 理由同 write_temp_file：tmp 只有本次呼叫知道，刪除失敗一律忽略。
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+// 把 seeds 裡缺的檔種進 dir，回傳每一份失敗的「檔名: 原因」。逐份獨立，一份失敗不擋其他份。
+// 不依賴 AppHandle，方便單元測試。
+//
+// 用 publish_new 而不是直接寫：直接寫到一半被 kill 會留下截斷檔，而下面的 exists()
+// 會讓它永遠不再重種。
+fn seed_missing(dir: &std::path::Path, seeds: &[(&str, &str)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for &(filename, content) in seeds {
+        // 快速路徑：絕大多數啟動時種子都已存在，不必每次建一個暫存檔再被 hard_link 拒絕。
+        // 真正保證「不覆寫使用者的檔」的是 publish_new，不是這個檢查。
+        if dir.join(filename).exists() {
+            continue;
+        }
+        match publish_new(dir, filename, content.as_bytes()) {
+            Ok(()) => {}
+            // exists() 之後才被放進來的檔：照樣是使用者的，算跳過不算失敗。
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => errors.push(format!("{filename}: {e}")),
+        }
+    }
+    errors
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1261,5 +1353,266 @@ mod tests {
         assert_eq!(ids, ["good"], "被淨化器拒絕的主題進了清單");
         assert_eq!(themes[0].css_content, good_css, "合法 CSS 被改動");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn publish_new_writes_target_without_leftover_tmp() {
+        let base = fresh_test_dir("publish_new_writes_target_without_leftover_tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        let content = "{\"greeting\": \"種子內容\"}\n";
+
+        let result = publish_new(&base, "seed.json", content.as_bytes());
+        let written = std::fs::read_to_string(base.join("seed.json"));
+        let names = list_file_names(&base);
+        let _ = std::fs::remove_dir_all(&base);
+
+        result.expect("目標不存在時應發布成功");
+        assert_eq!(written.expect("目標檔沒寫出來"), content, "發布的內容與輸入不符");
+        assert_eq!(names, ["seed.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // 目標已存在時那多半是使用者的檔：必須回 AlreadyExists 讓呼叫端分辨，而且一個位元組都不動。
+    #[test]
+    fn publish_new_refuses_existing_target() {
+        let base = fresh_test_dir("publish_new_refuses_existing_target");
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("seed.json");
+        let user_content = "{\"greeting\": \"使用者改過的翻譯\"}\n";
+        std::fs::write(&target, user_content).unwrap();
+
+        let result = publish_new(&base, "seed.json", b"{}");
+        let after = std::fs::read_to_string(&target);
+        let names = list_file_names(&base);
+        let _ = std::fs::remove_dir_all(&base);
+
+        let err = result.expect_err("目標已存在時應回 Err");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "錯誤種類不對: {err}");
+        assert_eq!(after.expect("讀不到目標檔"), user_content, "既有的目標被改動");
+        assert_eq!(names, ["seed.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // 舊內容刻意比新內容長：只寫入不截斷的實作會留下舊內容的尾巴，全等比對抓得到。
+    #[test]
+    fn replace_atomically_overwrites_existing_file() {
+        let base = fresh_test_dir("replace_atomically_overwrites_existing_file");
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("codex_roots.json");
+        std::fs::write(&target, "[\"舊的冊 A\", \"舊的冊 B\", \"舊的冊 C\"]").unwrap();
+        let new_content = "[\"新的冊\"]";
+
+        let result = replace_atomically(&target, new_content.as_bytes());
+        let after = std::fs::read_to_string(&target);
+        let names = list_file_names(&base);
+        let _ = std::fs::remove_dir_all(&base);
+
+        result.expect("覆寫既有檔應成功");
+        assert_eq!(after.expect("讀不到目標檔"), new_content, "內容與新輸入不符");
+        assert_eq!(names, ["codex_roots.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // 這條抓的是「退回直接寫」：目錄唯讀但目標檔本身可寫時，直接 std::fs::write 會成功改寫
+    // 目標（改寫既有檔只需要檔案本身的寫入權），但暫存檔要在目錄裡新建，一定失敗。
+    // 所以這裡回 Ok 或目標內容變了，就代表實作沒有走「暫存檔＋rename」。
+    #[cfg(unix)]
+    #[test]
+    fn replace_atomically_fails_in_readonly_dir_without_touching_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = fresh_test_dir("replace_atomically_fails_in_readonly_dir_without_touching_target");
+        let dir = base.join("data");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("codex_roots.json");
+        let old = "[\"舊的冊\"]";
+        std::fs::write(&target, old).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = replace_atomically(&target, b"[]");
+        let after = std::fs::read_to_string(&target);
+        // 對照組：確認前提成立——目標檔在唯讀目錄裡仍可開來寫，直接寫確實會得逞。
+        // 只開不寫，不改內容。
+        let target_writable = std::fs::OpenOptions::new().append(true).open(&target).is_ok();
+
+        // 先把權限改回來再列目錄、清理；斷言放在清理之後，斷言失敗時也不會在暫存目錄留下唯讀殘骸。
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+        let names = list_file_names(&dir);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(target_writable, "前提不成立：目標檔本身不可寫，這條測不出退回直接寫");
+        assert!(result.is_err(), "唯讀目錄裡建不了暫存檔，應回 Err");
+        assert_eq!(after.expect("讀不到目標檔"), old, "目標內容被改動");
+        assert_eq!(names, ["codex_roots.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // 種子只補缺的：使用者改過的語言包或主題不能被內建版蓋掉；一份失敗不能拖累排在後面的。
+    #[test]
+    fn seed_missing_keeps_user_files_and_isolates_failures() {
+        let base = fresh_test_dir("seed_missing_keeps_user_files_and_isolates_failures");
+        std::fs::create_dir_all(&base).unwrap();
+        let user_content = "{\"greeting\": \"使用者改過的翻譯\"}";
+        std::fs::write(base.join("en.json"), user_content).unwrap();
+        // 中間那份的檔名指向不存在的子目錄，暫存檔建不起來，必定失敗；放中間才驗得到後面那份照常寫。
+        let seeds: &[(&str, &str)] = &[
+            ("en.json", "{\"greeting\": \"內建\"}"),
+            ("missing-subdir/broken.json", "{}"),
+            ("ja.json", "{\"greeting\": \"こんにちは\"}"),
+        ];
+
+        let errors = seed_missing(&base, seeds);
+        let en = std::fs::read_to_string(base.join("en.json"));
+        let ja = std::fs::read_to_string(base.join("ja.json"));
+        let names = list_file_names(&base);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(en.expect("讀不到 en.json"), user_content, "既有的使用者檔被改動");
+        assert_eq!(ja.expect("缺的種子沒種下"), seeds[2].1, "種下的內容與輸入不符");
+        assert_eq!(errors.len(), 1, "應剛好一份失敗，實際: {errors:?}");
+        assert!(
+            errors[0].contains("missing-subdir/broken.json"),
+            "錯誤沒指出是哪一份: {errors:?}"
+        );
+        assert_eq!(names, ["en.json", "ja.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // 寫不進磁碟時記憶體也不能變：否則這次執行看似已核准的冊，重啟後會消失；
+    // 看似已移除的冊，重啟後會復活。
+    #[test]
+    fn update_roots_failure_leaves_set_unchanged() {
+        let base = fresh_test_dir("update_roots_failure_leaves_set_unchanged");
+        std::fs::create_dir_all(&base).unwrap();
+        // path 的父層是一般檔案：create_dir_all 與建暫存檔都不可能成功。
+        let not_a_dir = base.join("not-a-dir");
+        std::fs::write(&not_a_dir, "i am a file, not a directory").unwrap();
+        let path = not_a_dir.join("codex_roots.json");
+        let mut set = HashSet::from([base.join("codex-a"), base.join("codex-b")]);
+        let before = set.clone();
+
+        let result = update_roots(&mut set, &path, |s| {
+            s.insert(base.join("codex-new"));
+            s.remove(&base.join("codex-a"));
+        });
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(result.is_err(), "寫不進白名單檔時應回 Err");
+        assert_eq!(set, before, "寫入失敗後記憶體裡的白名單被改動");
+    }
+
+    // 父目錄刻意不存在：首次核准冊時 app_local_data_dir 可能還沒建立。
+    #[test]
+    fn update_roots_writes_set_to_disk() {
+        let base = fresh_test_dir("update_roots_writes_set_to_disk");
+        let path = base.join("data").join("codex_roots.json");
+        let mut set = HashSet::new();
+
+        let result = update_roots(&mut set, &path, |s| {
+            s.insert(base.join("codex-a"));
+            s.insert(base.join("codex-b"));
+        });
+        let bytes = std::fs::read(&path);
+        let _ = std::fs::remove_dir_all(&base);
+
+        result.expect("寫入白名單應成功");
+        assert_eq!(
+            set,
+            HashSet::from([base.join("codex-a"), base.join("codex-b")]),
+            "change 沒套用到記憶體裡的白名單"
+        );
+        let on_disk: HashSet<PathBuf> =
+            serde_json::from_slice::<Vec<String>>(&bytes.expect("白名單檔沒寫出來"))
+                .expect("白名單檔不是 JSON 字串陣列")
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+        assert_eq!(on_disk, set, "磁碟上的白名單與記憶體不一致");
+    }
+
+    #[test]
+    fn update_roots_overwrite_leaves_no_tmp() {
+        let base = fresh_test_dir("update_roots_overwrite_leaves_no_tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("codex_roots.json");
+        std::fs::write(&path, "[]").unwrap();
+        let mut set = HashSet::new();
+
+        let result = update_roots(&mut set, &path, |s| {
+            s.insert(base.join("codex-a"));
+        });
+        let names = list_file_names(&base);
+        let _ = std::fs::remove_dir_all(&base);
+
+        result.expect("覆寫既有白名單檔應成功");
+        assert_eq!(names, ["codex_roots.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // 守 persist_approved_roots 這一層有走「暫存檔＋rename」。只測共用函式的
+    // replace_atomically_fails_in_readonly_dir_without_touching_target 擋不住有人把 persist
+    // 裡的呼叫改回直接 std::fs::write——那樣現有測試全綠。這條讓目錄唯讀、既有白名單檔本身
+    // 可寫：直接寫會成功改寫檔案（改寫既有檔只需要檔案本身的寫入權），update_roots 回 Ok、
+    // set 被換掉；走暫存檔則在目錄裡新建檔那一步就失敗。
+    #[cfg(unix)]
+    #[test]
+    fn update_roots_in_readonly_dir_keeps_old_file_and_set() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = fresh_test_dir("update_roots_in_readonly_dir_keeps_old_file_and_set");
+        let dir = base.join("data");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("codex_roots.json");
+        let old = "[\"舊的冊\"]";
+        std::fs::write(&path, old).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut set = HashSet::from([base.join("codex-a")]);
+        let before = set.clone();
+
+        let result = update_roots(&mut set, &path, |s| {
+            s.insert(base.join("codex-new"));
+        });
+        let after = std::fs::read_to_string(&path);
+        // 對照組：確認前提成立——白名單檔在唯讀目錄裡仍可開來寫，直接寫確實會得逞。
+        // 只開不寫，不改內容。
+        let target_writable = std::fs::OpenOptions::new().append(true).open(&path).is_ok();
+
+        // 先把權限改回來再列目錄、清理；斷言放在清理之後，斷言失敗時也不會在暫存目錄留下唯讀殘骸。
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+        let names = list_file_names(&dir);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(target_writable, "前提不成立：白名單檔本身不可寫，這條測不出退回直接寫");
+        assert!(result.is_err(), "唯讀目錄裡建不了暫存檔，應回 Err");
+        assert_eq!(set, before, "寫入失敗後記憶體裡的白名單被改動");
+        assert_eq!(after.expect("讀不到白名單檔"), old, "白名單檔內容被改動");
+        assert_eq!(names, ["codex_roots.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // 守「種子不跟著 symlink 寫到別處」。語言包與主題目錄是使用者可寫的（UI 有開資料夾入口），
+    // 種子檔名的位置可能是一個 dangling symlink。exists() 會跟隨 symlink，對 dangling 的回
+    // false，所以快速路徑擋不住；若 seed_missing 退回直接 std::fs::write，寫入會跟著 symlink
+    // 在目錄外建出它指向的檔，這條就會紅。publish_new 的 hard_link 不跟隨目的地的 symlink：
+    // 名字已被占用就回 AlreadyExists，seed_missing 當成跳過。
+    #[cfg(unix)]
+    #[test]
+    fn seed_missing_does_not_write_through_dangling_symlink() {
+        let base = fresh_test_dir("seed_missing_does_not_write_through_dangling_symlink");
+        let dir = base.join("locales");
+        std::fs::create_dir_all(&dir).unwrap();
+        let elsewhere = base.join("elsewhere.json");
+        let link = dir.join("en.json");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+
+        let errors = seed_missing(&dir, &[("en.json", "{\"greeting\": \"內建\"}")]);
+        let leaked = elsewhere.exists();
+        let link_target = std::fs::read_link(&link);
+        let names = list_file_names(&dir);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(!leaked, "種子跟著 symlink 寫到了目錄外");
+        assert!(errors.is_empty(), "名字已被 symlink 占用應算跳過，不算失敗，實際: {errors:?}");
+        assert_eq!(
+            link_target.expect("symlink 不見了或被換成一般檔"),
+            elsewhere,
+            "symlink 被改動"
+        );
+        assert_eq!(names, ["en.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
     }
 }
