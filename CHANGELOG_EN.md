@@ -6,6 +6,18 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 
 ## [Unreleased]
 
+### Fixed
+
+- The list of approved Codex folders is now written to a temporary file in full and only then swapped in. If the app was force-quit or the disk filled up mid-write, it used to leave a half-written file behind, and on the next launch every Codex folder lost its approval
+- If the approved-folder list cannot be saved when you open or remove a Codex folder, you now get an error and the folder stays as it was. It used to fail silently: opening seemed to work this time, but after restarting the app the folder was still in the sidebar and listed no files
+- The language packs and theme templates seeded on first launch are now also written in full before they appear. An interrupted write used to leave a half-written file, and since the file then existed, it was never seeded again
+
+### Known limitations
+
+- Language packs or theme templates already corrupted before this version are not repaired automatically: the app cannot tell a half-written file from one you were halfway through editing. Delete that file and it is seeded again on the next launch
+- On Windows, if antivirus software happens to hold the temporary file of the approved-folder list, opening or removing a Codex folder may show an error. This is inferred from the code and has not been tested on Windows
+- Seeding language packs and theme templates needs a file system with hard link support. The app folder lives on the system disk, so this rarely matters; on a drive without hard links, such as FAT or exFAT, seeding fails: the interface falls back to the app's built-in text, and the theme templates do not appear in the list
+
 ## [0.17.1] - 2026-12-12
 
 ### Security
