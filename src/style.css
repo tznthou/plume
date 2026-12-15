@@ -259,7 +259,7 @@ html[data-theme="inkstone"] #toolbar {
   top: calc(100% + 6px);
   left: 50%;
   transform: translateX(-50%) translateY(-3px);
-  background: var(--bg-panel);
+  background: var(--bg-panel, var(--bg)); /* 浮在內容上：主題沒寫 --bg-panel 時退回 --bg，不能透明 */
   color: var(--fg);
   border: 1px solid var(--line);
   padding: 4px 8px;
@@ -358,7 +358,7 @@ html[data-theme="inkstone"] #toolbar button:hover {
   top: 100%;
   left: 0;
   margin-top: 4px;
-  background: var(--bg-panel);
+  background: var(--bg-panel, var(--bg)); /* 浮在內容上：主題沒寫 --bg-panel 時退回 --bg，不能透明 */
   border: 1px solid var(--line);
   border-radius: 6px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
@@ -1459,7 +1459,7 @@ body[data-fullscreen="on"] #statusbar {
   height: 32px;
   border: 1px solid var(--line);
   border-radius: 50%;
-  background: var(--bg-panel);
+  background: var(--bg-panel, var(--bg)); /* 浮在內容上：主題沒寫 --bg-panel 時退回 --bg，不能透明 */
   color: var(--fg-muted);
   font-size: 14px;
   cursor: pointer;
@@ -1710,7 +1710,7 @@ body.drag-hover::after {
 }
 
 .shortcuts-card {
-  background: var(--bg-panel);
+  background: var(--bg-panel, var(--bg)); /* 浮在內容上：主題沒寫 --bg-panel 時退回 --bg，不能透明 */
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 28px 32px;
@@ -1817,7 +1817,7 @@ html[data-theme="inkstone"] .shortcuts-card {
 }
 
 .settings-card {
-  background: var(--bg-panel);
+  background: var(--bg-panel, var(--bg)); /* 浮在內容上：主題沒寫 --bg-panel 時退回 --bg，不能透明 */
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 24px 28px;
@@ -2044,7 +2044,7 @@ html[data-theme="inkstone"] .settings-card {
   display: none;
   min-width: 160px;
   padding: 4px 0;
-  background: var(--bg-panel);
+  background: var(--bg-panel, var(--bg)); /* 浮在內容上：主題沒寫 --bg-panel 時退回 --bg，不能透明 */
   border: 1px solid var(--line);
   border-radius: 6px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
