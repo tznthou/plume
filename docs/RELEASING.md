@@ -24,11 +24,12 @@ git pull
 git switch -c release/vX.Y.Z
 ```
 
-### 2. 改版號（四處）
+### 2. 改版號（五個檔、六處）
 
 | 檔案 | 位置 |
 |---|---|
 | `package.json` | `"version"` |
+| `package-lock.json` | 兩處：頂層的 `"version"`，與 `packages[""]` 底下的 `"version"` |
 | `src-tauri/tauri.conf.json` | `"version"` |
 | `src-tauri/Cargo.toml` | `[package]` 段的 `version` |
 | `src-tauri/Cargo.lock` | `name = "plume"` 那一項的 `version` |
@@ -53,12 +54,12 @@ grep -n -A1 'name = "plume"' src-tauri/Cargo.lock
 - …
 ```
 
-條目事先寫好的話，每份 CHANGELOG 只多兩行（版號標題與一個空行）。這時 `git diff --stat` 應是 6 個檔、8 行新增、4 行刪除（v0.17.1 的 bump commit `c749ce8` 即是如此）。
+條目事先寫好的話，每份 CHANGELOG 只多兩行（版號標題與一個空行）。這時 `git diff --stat` 應是 7 個檔、10 行新增、6 行刪除。
 
 ### 4. Commit、開 PR、merge
 
 ```sh
-git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock CHANGELOG.md CHANGELOG_EN.md
+git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock CHANGELOG.md CHANGELOG_EN.md
 git commit -m "chore: bump version to vX.Y.Z"
 git push -u origin release/vX.Y.Z
 gh pr create --base main --fill
