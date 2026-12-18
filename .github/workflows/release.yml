@@ -185,7 +185,8 @@ jobs:
 
       # Rust 端測試（含 CSS sanitizer 的外連繞過 regression）——沒有這步，
       # src-tauri 的 #[cfg(test)] 在 CI 一次都不會跑，退化會直接出貨。
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      # --locked 同 ci.yml：Cargo.lock 跟 Cargo.toml 對不上就失敗，release 停在 draft。
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
       # v1 起 .app.tar.gz 會跟其他產物一樣帶版本號（Plume_aarch64.app.tar.gz →
       # Plume_0.16.1_aarch64.app.tar.gz）。六件產物的組成不變，只有這兩件改名。
