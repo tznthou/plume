@@ -82,6 +82,10 @@ jobs:
           check_version package.json "$(jq -r .version package.json)"
           check_version src-tauri/tauri.conf.json "$(jq -r .version src-tauri/tauri.conf.json)"
           check_version src-tauri/Cargo.toml "$(cargo_version)"
+          # package-lock.json 有兩處記 app 自己的版號（頂層與 packages[""]），bump 時最容易漏：
+          # v0.12.0 到 v0.17.1 都停在 0.11.0，npm ci 不會因此失敗，CI 一直是綠的。
+          check_version package-lock.json "$(jq -r .version package-lock.json)"
+          check_version 'package-lock.json 的 packages[""]' "$(jq -r '.packages[""].version' package-lock.json)"
 
           # 用字面字串比對行首、不用 regex：版號裡的 . 不會變成萬用字元，
           # ] 又緊接在版號後面，所以 v0.17 與 v0.17.10 都不會被 ## [0.17.1] 滿足。
