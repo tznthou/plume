@@ -30,3 +30,4 @@
 - 需求、使用者故事、功能優先級: docs/PRD.md
 - 架構、模組職責、IPC 權限表、渲染管線、安全規格: docs/SPEC.md
 - task 清單、測試設計、冒煙清單: docs/PLAN.md
+- 發版步驟、CHANGELOG 慣例: docs/RELEASING.md
