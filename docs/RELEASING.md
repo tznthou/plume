@@ -32,13 +32,15 @@ git switch -c release/vX.Y.Z
 | `package-lock.json` | 兩處：頂層的 `"version"`，與 `packages[""]` 底下的 `"version"` |
 | `src-tauri/tauri.conf.json` | `"version"` |
 | `src-tauri/Cargo.toml` | `[package]` 段的 `version` |
-| `src-tauri/Cargo.lock` | `name = "plume"` 那一項的 `version` |
+| `src-tauri/Cargo.lock` | `name = "plume"` 那一項的 `version`（用下方指令更新） |
 
-Preflight 不檢查 `src-tauri/Cargo.lock`，漏改不會被擋下，要自己確認：
+`src-tauri/Cargo.lock` 不手改。改完 `src-tauri/Cargo.toml` 後執行下面這行，它只會更新 plume 那一項的 `version`，其他依賴不動：
 
 ```sh
-grep -n -A1 'name = "plume"' src-tauri/Cargo.lock
+cargo update --workspace --manifest-path src-tauri/Cargo.toml
 ```
+
+Preflight 不檢查 `src-tauri/Cargo.lock`，但 PR 的 CI（job「Rust (cargo test + clippy)」）用 `--locked` 跑 `cargo test` 與 `cargo clippy`，漏改的話 bump PR 會紅燈，錯誤訊息是 `cannot update the lock file ... because --locked was passed to prevent this`。
 
 ### 3. 更新兩份 CHANGELOG
 
