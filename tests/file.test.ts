@@ -255,3 +255,117 @@ describe("file", () => {
     expect(file.getActiveTabId()).toBe(ids[2]); // 遞補右鄰
   });
 });
+
+// closeTab 對有未存變更的分頁：這段出錯就是使用者的內容不見，五條路徑逐條守。
+// 第五條「沒有未存變更 → 不問直接關」由上面的
+// test_tabs_closeActive_cleanTab_activatesNeighborWithoutPrompt 涵蓋。
+describe("closeTab with unsaved changes", () => {
+  // 文字、按鈕、順序都是使用者看得到的行為，整包比對
+  const ASK_SAVE = [
+    "「a.md」有未儲存的變更，要儲存嗎？",
+    { title: "未儲存的變更", okLabel: "儲存", cancelLabel: "不儲存" },
+  ];
+  const ASK_DISCARD = [
+    "確定放棄未儲存的變更？",
+    { title: "放棄變更", kind: "warning", okLabel: "放棄變更", cancelLabel: "取消" },
+  ];
+
+  beforeEach(() => {
+    // clearAllMocks 不清 once 佇列，沒用完的答案會流到下一個測試
+    dialogMocks.ask.mockReset();
+    dialogMocks.save.mockReset();
+    fsMocks.writeTextFile.mockReset();
+    fsMocks.writeTextFile.mockResolvedValue(undefined);
+    coreMocks.invoke.mockReset();
+  });
+
+  async function openDirtyTab() {
+    dialogMocks.open.mockResolvedValue("/tmp/a.md");
+    fsMocks.readTextFile.mockResolvedValue("原始內容");
+    const file = await loadFileModule();
+    await file.openFile();
+    file.markDirty();
+    editorMocks.getContent.mockReturnValue("改過的內容");
+    editorMocks.restoreEditorState.mockClear();
+    return { file, tab: file.getActiveTab() };
+  }
+
+  function expectTabKept(file: Awaited<ReturnType<typeof loadFileModule>>, id: string, path: string | null) {
+    expect(file.getTabs()).toHaveLength(1);
+    expect(file.getActiveTab()).toMatchObject({ id, path, dirty: true, content: "改過的內容" });
+    expect(editorMocks.restoreEditorState).not.toHaveBeenCalled(); // 編輯器內容沒被換掉
+  }
+
+  it("test_closeTab_dirty_saveSucceeds_writesThenCloses", async () => {
+    const { file, tab } = await openDirtyTab();
+    dialogMocks.ask.mockResolvedValueOnce(true);
+
+    expect(await file.closeTab(tab.id)).toBe(true);
+
+    expect(dialogMocks.ask.mock.calls).toEqual([ASK_SAVE]); // 存成功就不再問放棄
+    expect(fsMocks.writeTextFile.mock.calls).toEqual([["/tmp/a.md", "改過的內容"]]);
+    expect(file.getTabs().some((x) => x.id === tab.id)).toBe(false);
+  });
+
+  it("test_closeTab_dirtyBackgroundTab_saveWritesThatTabsContent", async () => {
+    const { file, tab } = await openDirtyTab();
+    await file.newFile(); // a.md 退到背景，此後編輯器裡是另一份內容
+    editorMocks.getContent.mockReturnValue("前景分頁的內容");
+    const foreground = file.getActiveTabId();
+    dialogMocks.ask.mockResolvedValueOnce(true);
+
+    expect(await file.closeTab(tab.id)).toBe(true);
+
+    expect(fsMocks.writeTextFile.mock.calls).toEqual([["/tmp/a.md", "改過的內容"]]);
+    expect(file.getTabs().map((x) => x.id)).toEqual([foreground]);
+  });
+
+  it("test_closeTab_dirty_saveFails_keepsTabDirty", async () => {
+    const { file, tab } = await openDirtyTab();
+    dialogMocks.ask.mockResolvedValueOnce(true);
+    fsMocks.writeTextFile.mockRejectedValue(new Error("disk full"));
+
+    expect(await file.closeTab(tab.id)).toBe(false);
+
+    expect(dialogMocks.ask.mock.calls).toEqual([ASK_SAVE]);
+    expect(dialogMocks.message).toHaveBeenCalledOnce(); // 存檔失敗要讓使用者知道
+    expectTabKept(file, tab.id, "/tmp/a.md");
+  });
+
+  it("test_closeTab_dirtyUntitled_saveDialogCancelled_keepsTabDirty", async () => {
+    const file = await loadFileModule();
+    file.markDirty();
+    editorMocks.getContent.mockReturnValue("改過的內容");
+    const id = file.getActiveTabId();
+    dialogMocks.ask.mockResolvedValueOnce(true);
+    dialogMocks.save.mockResolvedValue(null); // 選了儲存，但在選位置時取消
+
+    expect(await file.closeTab(id)).toBe(false);
+
+    expect(dialogMocks.save).toHaveBeenCalledOnce();
+    expect(fsMocks.writeTextFile).not.toHaveBeenCalled();
+    expectTabKept(file, id, null);
+  });
+
+  it("test_closeTab_dirty_discardConfirmed_closesWithoutWriting", async () => {
+    const { file, tab } = await openDirtyTab();
+    dialogMocks.ask.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+    expect(await file.closeTab(tab.id)).toBe(true);
+
+    expect(dialogMocks.ask.mock.calls).toEqual([ASK_SAVE, ASK_DISCARD]);
+    expect(fsMocks.writeTextFile).not.toHaveBeenCalled();
+    expect(file.getTabs().some((x) => x.id === tab.id)).toBe(false);
+  });
+
+  it("test_closeTab_dirty_discardCancelled_keepsTabWithoutWriting", async () => {
+    const { file, tab } = await openDirtyTab();
+    dialogMocks.ask.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+    expect(await file.closeTab(tab.id)).toBe(false);
+
+    expect(dialogMocks.ask.mock.calls).toEqual([ASK_SAVE, ASK_DISCARD]);
+    expect(fsMocks.writeTextFile).not.toHaveBeenCalled();
+    expectTabKept(file, tab.id, "/tmp/a.md");
+  });
+});
