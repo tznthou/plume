@@ -1,5 +1,7 @@
 import { t } from "./i18n";
 
+const VIEWPORT_MARGIN_PX = 4;
+
 let menuEl: HTMLElement | null = null;
 let savedRange: Range | null = null;
 let savedActiveElement: Element | null = null;
@@ -91,10 +93,10 @@ function show(x: number, y: number, items: MenuItem[]): void {
     if (!menuEl) return;
     const rect = menuEl.getBoundingClientRect();
     if (rect.right > window.innerWidth) {
-      menuEl.style.left = `${window.innerWidth - rect.width - 4}px`;
+      menuEl.style.left = `${window.innerWidth - rect.width - VIEWPORT_MARGIN_PX}px`;
     }
     if (rect.bottom > window.innerHeight) {
-      menuEl.style.top = `${window.innerHeight - rect.height - 4}px`;
+      menuEl.style.top = `${window.innerHeight - rect.height - VIEWPORT_MARGIN_PX}px`;
     }
   });
 }

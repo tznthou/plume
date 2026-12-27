@@ -58,6 +58,8 @@ import { toggleShortcuts, hideShortcuts, clearShortcutsOverlay } from "./shortcu
 import { initI18n, t, currentLanguage, setLanguage, getAvailableLanguages, onLanguageChange } from "./i18n";
 import { initSettings, hideSettings, setCopyThemeTemplateEnabled, refreshUpdateStatusText } from "./settings";
 
+const PREVIEW_DEBOUNCE_MS = 50;
+
 const editorEl = document.querySelector<HTMLElement>("#editor")!;
 const previewEl = document.querySelector<HTMLElement>("#preview")!;
 
@@ -398,7 +400,7 @@ onChange(() => {
       // SPEC 錯誤處理標準：編輯區不受影響；debounce 每次輸入重跑 render，天然自動重試
       showError(t("dialogs.renderErrorMessage", { error: String(e) }));
     }
-  }, 50);
+  }, PREVIEW_DEBOUNCE_MS);
 });
 
 // ----- 最近檔案下拉（Task 6） -----

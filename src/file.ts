@@ -11,7 +11,7 @@ import type { EditorState } from "@codemirror/state";
 import { getContent, getScrollDOM, getEditorState, restoreEditorState, createEditorState } from "./editor";
 import { escapeHtml, render } from "./renderer";
 import { addRecent, removeRecent } from "./recent";
-import { invalidateMermaidTheme } from "./preview";
+import { invalidateMermaidTheme, KATEX_MAX_SIZE } from "./preview";
 import { t } from "./i18n";
 
 export interface Tab {
@@ -405,7 +405,7 @@ async function renderMathForExport(html: string): Promise<string> {
         displayMode,
         throwOnError: false,
         trust: false,
-        maxSize: 20,
+        maxSize: KATEX_MAX_SIZE,
         output: "mathml",
       }),
     );
