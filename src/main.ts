@@ -36,6 +36,7 @@ import { baseName, MD_EXT } from "./path-utils";
 import { initCodex, openCodexFolder, restoreCodices, importCodexFolder, deleteCurrentCodex } from "./codex";
 import {
   addedThemeIds,
+  BUILTIN_THEMES,
   copyBuiltinThemeTemplate,
   currentChoice,
   currentTheme,
@@ -154,25 +155,12 @@ function refreshThemeUI(): void {
   const current = currentChoice();
   themeSelect.options.length = 0;
 
-  const optVol = document.createElement("option");
-  optVol.value = "vol-de-nuit";
-  optVol.textContent = t("menu.themeVolDeNuit");
-  themeSelect.append(optVol);
-
-  const optInk = document.createElement("option");
-  optInk.value = "inkstone";
-  optInk.textContent = t("menu.themeInkstone");
-  themeSelect.append(optInk);
-
-  const optOffice = document.createElement("option");
-  optOffice.value = "office-97";
-  optOffice.textContent = t("menu.themeOffice97");
-  themeSelect.append(optOffice);
-
-  const optAuto = document.createElement("option");
-  optAuto.value = "auto";
-  optAuto.textContent = t("menu.themeAuto");
-  themeSelect.append(optAuto);
+  for (const theme of BUILTIN_THEMES) {
+    const opt = document.createElement("option");
+    opt.value = theme.id;
+    opt.textContent = t(theme.labelKey);
+    themeSelect.append(opt);
+  }
 
   const customThemes = getCustomThemes();
   if (customThemes.length > 0) {
