@@ -142,8 +142,8 @@ interface Tab {
   editorState: EditorState | null; // 各分頁獨立的 CM6 state，含 undo history
 }
 
-// file.ts — DocState 不是儲存結構，是從 active tab 取的**衍生視圖**
-// （getDocState()）。編輯內容的唯一真相仍是 CM6 EditorState，不另存字串副本
+// file.ts — DocState 不是儲存結構，也沒有對應的型別：指 active tab 的
+// path 與 dirty，用 getActiveTab() 讀取。編輯內容的唯一真相仍是 CM6 EditorState，不另存字串副本
 interface DocState {
   path: string | null;
   dirty: boolean;

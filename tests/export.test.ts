@@ -58,7 +58,7 @@ describe("export", () => {
     expect(html).toContain("<h1>匯出標題</h1>"); // 渲染後 body
     expect(html).not.toMatch(/<link\s/); // 無外部 stylesheet 引用
     // 匯出是副本輸出，不碰 DocState
-    expect(file.getDocState()).toEqual({ path: null, dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: null, dirty: false });
   });
 
   it("test_export_buildHtml_outputPassedThroughSanitizer", async () => {

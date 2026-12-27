@@ -9,7 +9,6 @@ import MarkdownIt from "markdown-it";
 import footnote from "markdown-it-footnote";
 // markdown-it-front-matter 有 edge case：以 --- 開頭但無閉合 --- 的文件會被整個吃掉。
 // 改用 render() 前置 regex 剝除，只處理有效閉合的 YAML block。
-// import frontMatter from "markdown-it-front-matter";
 import taskLists from "markdown-it-task-lists";
 import type StateBlock from "markdown-it/lib/rules_block/state_block.mjs";
 import type StateInline from "markdown-it/lib/rules_inline/state_inline.mjs";

@@ -76,14 +76,6 @@ export function onLoad(cb: (kind: LoadKind) => void): void {
   loadListener = cb;
 }
 
-export function getDocState(): Readonly<{ path: string | null; dirty: boolean }> {
-  const active = getActiveTab();
-  return {
-    path: active.path,
-    dirty: active.dirty,
-  };
-}
-
 function fileName(): string {
   const active = getActiveTab();
   if (active.path === null) return t("ui.untitled");

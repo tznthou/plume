@@ -721,11 +721,6 @@ html[data-theme="inkstone"] #editor .cm-cursor {
   font-style: italic;
 }
 
-#editor .tok-quote {
-  color: var(--fg-muted);
-  font-style: italic;
-}
-
 #editor .tok-link,
 #editor .tok-url {
   color: var(--accent-2);
@@ -738,16 +733,7 @@ html[data-theme="inkstone"] #editor .tok-url {
   color: var(--fg-strong);
 }
 
-#editor .tok-monospace {
-  color: var(--accent-2);
-}
-
-html[data-theme="inkstone"] #editor .tok-monospace {
-  color: var(--fg-strong);
-}
-
 #editor .tok-meta,
-#editor .tok-processingInstruction,
 #editor .tok-punctuation {
   color: var(--fg-muted);
 }

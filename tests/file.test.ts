@@ -62,7 +62,7 @@ describe("file", () => {
     await file.openFile();
 
     expect(editorMocks.createEditorState).toHaveBeenCalledWith("# 哈囉");
-    expect(file.getDocState()).toEqual({ path: "/tmp/a.md", dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: "/tmp/a.md", dirty: false });
     expect(windowMocks.setTitle).toHaveBeenCalledWith("a.md");
     expect(recentMocks.addRecent).toHaveBeenCalledWith("/tmp/a.md"); // Task 6：開啟成功記錄
   });
@@ -76,13 +76,13 @@ describe("file", () => {
     const file = await loadFileModule();
     await file.openFile();
     file.markDirty(); // 模擬使用者編輯
-    expect(file.getDocState().dirty).toBe(true);
+    expect(file.getActiveTab().dirty).toBe(true);
 
     const ok = await file.saveFile();
 
     expect(ok).toBe(true);
     expect(fsMocks.writeTextFile).toHaveBeenCalledWith("/tmp/a.md", "改過的內容");
-    expect(file.getDocState()).toEqual({ path: "/tmp/a.md", dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: "/tmp/a.md", dirty: false });
     // 儲存後標題不帶 dirty 標記
     expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md");
   });
@@ -98,7 +98,7 @@ describe("file", () => {
     expect(ok).toBe(true);
     expect(dialogMocks.save).toHaveBeenCalledOnce();
     expect(fsMocks.writeTextFile).toHaveBeenCalledWith("/tmp/new.md", "新文件");
-    expect(file.getDocState()).toEqual({ path: "/tmp/new.md", dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: "/tmp/new.md", dirty: false });
   });
 
   it("test_file_open_readFails_keepsCurrentDoc", async () => {
@@ -115,7 +115,7 @@ describe("file", () => {
 
     // SPEC 錯誤處理：不載入、不改變現有編輯內容，非阻斷提示
     expect(editorMocks.restoreEditorState).toHaveBeenCalledTimes(1);
-    expect(file.getDocState()).toEqual({ path: "/tmp/a.md", dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: "/tmp/a.md", dirty: false });
     expect(dialogMocks.message).toHaveBeenCalledOnce();
   });
 
@@ -127,7 +127,7 @@ describe("file", () => {
 
     // SPEC 錯誤處理：非阻斷提示 + 自動從最近清單移除，現有文件不受影響
     expect(editorMocks.restoreEditorState).not.toHaveBeenCalled();
-    expect(file.getDocState()).toEqual({ path: null, dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: null, dirty: false });
     expect(dialogMocks.message).toHaveBeenCalledOnce();
     expect(recentMocks.removeRecent).toHaveBeenCalledWith("/tmp/gone.md");
   });
@@ -143,7 +143,7 @@ describe("file", () => {
       path: "/tmp/dragged.md",
     });
     expect(editorMocks.createEditorState).toHaveBeenCalledWith("# 拖曳開啟");
-    expect(file.getDocState()).toEqual({ path: "/real/dragged.md", dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: "/real/dragged.md", dirty: false });
     expect(recentMocks.addRecent).toHaveBeenCalledWith("/real/dragged.md");
   });
 
@@ -161,7 +161,7 @@ describe("file", () => {
     // In a multi-tab system, we do NOT prompt to discard changes since we open in a new tab
     expect(dialogMocks.ask).not.toHaveBeenCalled();
     expect(file.getTabs().length).toBe(2);
-    expect(file.getDocState()).toEqual({ path: "/real/new.md", dirty: false });
+    expect(file.getActiveTab()).toMatchObject({ path: "/real/new.md", dirty: false });
   });
 
   it("test_file_openExternal_scopeFails_showsError", async () => {

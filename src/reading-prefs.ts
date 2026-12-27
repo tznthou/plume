@@ -44,10 +44,6 @@ export function currentFont(): FontFamily | null {
   return fontFamily;
 }
 
-export function currentSize(): number {
-  return fontSize;
-}
-
 export async function setFont(family: FontFamily | null): Promise<void> {
   fontFamily = family;
   applyToDOM();
