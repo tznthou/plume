@@ -3,6 +3,9 @@ import DOMPurify from "dompurify";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { currentTheme } from "./theme";
 
+// 預覽與匯出（file.ts）共用，兩邊的公式尺寸上限才會一致
+export const KATEX_MAX_SIZE = 20;
+
 let container: HTMLElement | null = null;
 
 // 懶載入：第一次碰到對應 block 才 import，避免無需求的檔案吃 bundle 成本。
@@ -88,7 +91,7 @@ async function renderMath(gen: number): Promise<void> {
       displayMode,
       throwOnError: false,
       trust: false,
-      maxSize: 20,
+      maxSize: KATEX_MAX_SIZE,
     });
     el.innerHTML = DOMPurify.sanitize(raw);
     el.removeAttribute("data-math-inline");

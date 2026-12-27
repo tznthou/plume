@@ -288,8 +288,3 @@ export function updateThemeMenu(choice: ThemeChoice): void {
   const idx = THEME_ORDER.indexOf(choice);
   if (idx >= 0) setRadioActive(themeRadio, idx);
 }
-
-export function updateFontMenu(family: FontFamily | null): void {
-  const idx = FONT_KEYS.indexOf(family);
-  if (idx >= 0) setRadioActive(fontRadio, idx);
-}

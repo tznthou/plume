@@ -9,7 +9,6 @@ import MarkdownIt from "markdown-it";
 import footnote from "markdown-it-footnote";
 // markdown-it-front-matter 有 edge case：以 --- 開頭但無閉合 --- 的文件會被整個吃掉。
 // 改用 render() 前置 regex 剝除，只處理有效閉合的 YAML block。
-// import frontMatter from "markdown-it-front-matter";
 import taskLists from "markdown-it-task-lists";
 import type StateBlock from "markdown-it/lib/rules_block/state_block.mjs";
 import type StateInline from "markdown-it/lib/rules_inline/state_inline.mjs";
@@ -81,6 +80,17 @@ const md: MarkdownIt = new MarkdownIt("default", {
 // --- 數學公式解析（$...$ inline / $$...$$ block）---
 // 輸出 placeholder HTML，由 preview.ts 懶載入 KaTeX 渲染（同 mermaid 模式）。
 
+const CHAR_DOLLAR = 0x24; // $
+const CHAR_BACKSLASH = 0x5c; // \
+
+function isAsciiAlphanumeric(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) // a-z
+  );
+}
+
 function mathBlockRule(
   state: StateBlock,
   startLine: number,
@@ -89,7 +99,7 @@ function mathBlockRule(
 ): boolean {
   const startPos = state.bMarks[startLine] + state.tShift[startLine];
   if (startPos + 2 > state.eMarks[startLine]) return false;
-  if (state.src.charCodeAt(startPos) !== 0x24 || state.src.charCodeAt(startPos + 1) !== 0x24)
+  if (state.src.charCodeAt(startPos) !== CHAR_DOLLAR || state.src.charCodeAt(startPos + 1) !== CHAR_DOLLAR)
     return false;
 
   const startContent = state.src.slice(startPos + 2, state.eMarks[startLine]).trim();
@@ -121,28 +131,26 @@ function mathBlockRule(
 }
 
 function mathInlineRule(state: StateInline, silent: boolean): boolean {
-  if (state.src.charCodeAt(state.pos) !== 0x24) return false;
-  if (state.src.charCodeAt(state.pos + 1) === 0x24) return false;
+  if (state.src.charCodeAt(state.pos) !== CHAR_DOLLAR) return false;
+  if (state.src.charCodeAt(state.pos + 1) === CHAR_DOLLAR) return false;
   // flanking: $ 前面不能是字母或數字（防 $5 and $10 誤判）
   if (state.pos > 0) {
     const prev = state.src.charCodeAt(state.pos - 1);
-    if ((prev >= 0x30 && prev <= 0x39) || (prev >= 0x41 && prev <= 0x5a) || (prev >= 0x61 && prev <= 0x7a))
-      return false;
+    if (isAsciiAlphanumeric(prev)) return false;
   }
 
   const start = state.pos + 1;
   let end = start;
   while (end < state.posMax) {
-    if (state.src.charCodeAt(end) === 0x24 &&
-        (end === start || state.src.charCodeAt(end - 1) !== 0x5c)) break;
+    if (state.src.charCodeAt(end) === CHAR_DOLLAR &&
+        (end === start || state.src.charCodeAt(end - 1) !== CHAR_BACKSLASH)) break;
     end++;
   }
   if (end >= state.posMax) return false;
   // flanking: $ 後面不能是字母或數字
   if (end + 1 < state.src.length) {
     const next = state.src.charCodeAt(end + 1);
-    if ((next >= 0x30 && next <= 0x39) || (next >= 0x41 && next <= 0x5a) || (next >= 0x61 && next <= 0x7a))
-      return false;
+    if (isAsciiAlphanumeric(next)) return false;
   }
   const content = state.src.slice(start, end).trim();
   if (content.length === 0) return false;

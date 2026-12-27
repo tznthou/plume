@@ -1,6 +1,8 @@
 import { EditorView, scrollPastEnd } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 
+const SCROLL_TOLERANCE_PX = 2;
+
 export function typewriterExtension(): Extension {
   let scheduled = false;
   return [
@@ -17,7 +19,7 @@ export function typewriterExtension(): Extension {
         const scroller = update.view.scrollDOM;
         const rect = scroller.getBoundingClientRect();
         const delta = coords.top - rect.top - rect.height / 2;
-        if (Math.abs(delta) > 2) {
+        if (Math.abs(delta) > SCROLL_TOLERANCE_PX) {
           scroller.scrollBy({ top: delta });
         }
       });

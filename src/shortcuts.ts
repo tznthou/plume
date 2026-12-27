@@ -3,6 +3,9 @@ import { trapFocus } from "./dialog-focus";
 
 const isMac = navigator.platform.startsWith("Mac");
 
+// transitionend 可能不觸發，等動畫時間再加這段緩衝就強制收尾
+const HIDE_FALLBACK_BUFFER_MS = 100;
+
 function getGroups() {
   const MOD = isMac ? "⌘" : "Ctrl+";
   const SHIFT = isMac ? "⇧" : "Shift+";
@@ -126,7 +129,7 @@ function hide(): void {
     done();
   } else {
     overlay.addEventListener("transitionend", done, { once: true, signal: ac.signal });
-    setTimeout(() => { if (hideAbort === ac) done(); }, dur * 1000 + 100);
+    setTimeout(() => { if (hideAbort === ac) done(); }, dur * 1000 + HIDE_FALLBACK_BUFFER_MS);
   }
 }
 

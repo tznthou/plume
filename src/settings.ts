@@ -5,6 +5,9 @@ import { trapFocus } from "./dialog-focus";
 
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/tznthou/plume/releases/latest";
 const GITHUB_LATEST_RELEASE_URL = "https://github.com/tznthou/plume/releases/latest";
+const UPDATE_CHECK_TIMEOUT_MS = 10_000;
+// transitionend 可能不觸發，等動畫時間再加這段緩衝就強制收尾
+const HIDE_FALLBACK_BUFFER_MS = 100;
 
 let overlay: HTMLElement | null = null;
 let hideAbort: AbortController | null = null;
@@ -97,7 +100,7 @@ export async function checkForUpdates(): Promise<{
   const currentVersion = await getAppVersion();
   try {
     const ac = new AbortController();
-    const timeoutId = setTimeout(() => ac.abort(), 10_000);
+    const timeoutId = setTimeout(() => ac.abort(), UPDATE_CHECK_TIMEOUT_MS);
     const res = await fetch(GITHUB_LATEST_RELEASE_API, {
       headers: { Accept: "application/vnd.github.v3+json" },
       signal: ac.signal,
@@ -294,7 +297,7 @@ export function hideSettings(): boolean {
     done();
   } else {
     overlay.addEventListener("transitionend", done, { once: true, signal: ac.signal });
-    setTimeout(() => { if (hideAbort === ac) done(); }, dur * 1000 + 100);
+    setTimeout(() => { if (hideAbort === ac) done(); }, dur * 1000 + HIDE_FALLBACK_BUFFER_MS);
   }
   return true;
 }
