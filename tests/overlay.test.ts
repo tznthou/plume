@@ -134,6 +134,19 @@ describe("overlay", () => {
     expect(el.classList.contains("visible")).toBe(true);
   });
 
+  it("test_show_afterHidingTwice_noStaleFinishHides", () => {
+    const { el, overlay } = setup();
+    overlay.show();
+    vi.runAllTimers();
+    overlay.hide();
+    overlay.hide(); // 連按 Escape：第一次的收尾要在這裡取消，之後 show 只管得到第二次的
+
+    overlay.show();
+    vi.runAllTimers();
+
+    expect(el.hidden).toBe(false);
+  });
+
   it("test_show_twice_trapsFocusOnce", () => {
     const { editor, other, overlay } = setup();
     overlay.show();

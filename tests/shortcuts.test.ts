@@ -40,6 +40,26 @@ describe("shortcuts overlay", () => {
     expect(shortcuts.hideShortcuts()).toBe(false); // 已經關了，Escape 要往下傳
   });
 
+  it("test_shortcutsOverlay_backdropClick_closes", async () => {
+    const shortcuts = await loadShortcutsModule();
+    shortcuts.toggleShortcuts();
+
+    overlays()[0].click();
+
+    expect(overlays()[0].hidden).toBe(true);
+  });
+
+  it("test_shortcutsOverlay_clickInsideCard_staysOpen", async () => {
+    const shortcuts = await loadShortcutsModule();
+    shortcuts.toggleShortcuts();
+
+    overlays()[0].querySelector<HTMLElement>(".shortcuts-card")!.click();
+    overlays()[0].querySelector<HTMLElement>("#shortcuts-title")!.click();
+
+    expect(overlays()[0].hidden).toBe(false);
+    shortcuts.clearShortcutsOverlay();
+  });
+
   it("test_clearShortcutsOverlay_whileClosing_timerNeverFiresAndReopenWorks", async () => {
     const shortcuts = await loadShortcutsModule();
     shortcuts.toggleShortcuts();
@@ -57,6 +77,7 @@ describe("shortcuts overlay", () => {
     expect(overlays()).toHaveLength(1);
     expect(overlays()[0].hidden).toBe(false);
     expect(overlays()[0].classList.contains("visible")).toBe(true);
+    shortcuts.clearShortcutsOverlay(); // 焦點鎖掛在 document 上，不收會漏到下一個測試
   });
 
   it("test_clearShortcutsOverlay_whileOpen_returnsFocus", async () => {

@@ -368,4 +368,59 @@ describe("closeTab with unsaved changes", () => {
     expect(fsMocks.writeTextFile).not.toHaveBeenCalled();
     expectTabKept(file, tab.id, "/tmp/a.md");
   });
+
+  // 對話框開著時使用者還能動分頁列，await 之前取的位置回來時可能已經不對。
+  // 開三個檔，指定的那個有未存變更；回傳時 c.md 在前景
+  async function openThreeTabs(dirtyPath: string) {
+    const file = await loadFileModule();
+    for (const path of ["/tmp/a.md", "/tmp/b.md", "/tmp/c.md"]) {
+      dialogMocks.open.mockResolvedValue(path);
+      fsMocks.readTextFile.mockResolvedValue(`${path} 的內容`);
+      await file.openFile();
+      editorMocks.getContent.mockReturnValue(`${path} 的內容`);
+      if (path === dirtyPath) file.markDirty();
+    }
+    editorMocks.restoreEditorState.mockClear();
+    return { file, target: file.getTabs().find((x) => x.path === dirtyPath)! };
+  }
+
+  // 第一個對話框停在畫面上，由測試決定何時回答
+  function holdNextAsk(): (answer: boolean) => void {
+    let answer!: (value: boolean) => void;
+    dialogMocks.ask.mockReturnValueOnce(new Promise<boolean>((resolve) => { answer = resolve; }));
+    return answer;
+  }
+
+  it("test_closeTab_sameTabClosedWhilePromptOpen_firstReturnsFalseAndKeepsOthers", async () => {
+    const { file, target } = await openThreeTabs("/tmp/a.md");
+    const others = file.getTabs().filter((x) => x.id !== target.id).map((x) => ({ ...x }));
+    expect(others).toHaveLength(2);
+
+    const answerFirst = holdNextAsk();
+    const first = file.closeTab(target.id);
+    dialogMocks.ask.mockResolvedValueOnce(false).mockResolvedValueOnce(true); // 第二次：不儲存 → 放棄變更
+    expect(await file.closeTab(target.id)).toBe(true);
+
+    dialogMocks.ask.mockResolvedValueOnce(true); // 第一次接著也選放棄變更
+    answerFirst(false);
+
+    expect(await first).toBe(false);
+    expect(file.getTabs()).toEqual(others);
+    expect(editorMocks.restoreEditorState).not.toHaveBeenCalled(); // 前景的編輯器內容沒被換掉
+  });
+
+  it("test_closeTab_earlierTabClosedWhilePromptOpen_removesTheRequestedTab", async () => {
+    const { file, target } = await openThreeTabs("/tmp/b.md");
+    const [front, , last] = file.getTabs();
+
+    const answer = holdNextAsk();
+    const closing = file.closeTab(target.id);
+    expect(await file.closeTab(front.id)).toBe(true); // b.md 往前移一格
+
+    dialogMocks.ask.mockResolvedValueOnce(true);
+    answer(false);
+
+    expect(await closing).toBe(true);
+    expect(file.getTabs().map((x) => x.id)).toEqual([last.id]);
+  });
 });
