@@ -2,7 +2,7 @@ import { Menu } from "@tauri-apps/api/menu/menu";
 import { Submenu } from "@tauri-apps/api/menu/submenu";
 import { MenuItem } from "@tauri-apps/api/menu/menuItem";
 import { CheckMenuItem } from "@tauri-apps/api/menu/checkMenuItem";
-import type { ThemeChoice } from "./theme";
+import { BUILTIN_THEMES, type ThemeChoice } from "./theme";
 import type { FontFamily } from "./reading-prefs";
 import { t } from "./i18n";
 
@@ -63,7 +63,6 @@ let typewriterMenuItem: CheckMenuItem | undefined;
 const MODE_ORDER: Mode[] = ["write", "split", "read"];
 const modeRadio: RadioEntry[] = [];
 
-const THEME_ORDER: ThemeChoice[] = ["vol-de-nuit", "inkstone", "office-97", "auto"];
 const themeRadio: RadioEntry[] = [];
 
 const FONT_KEYS: (FontFamily | null)[] = [null, "serif", "sans", "mono"];
@@ -83,12 +82,7 @@ export async function initMenu(cb: MenuCallbacks, init: MenuInit): Promise<void>
     (key) => `${t(`menu.glyph${key}`)} ${t(`menu.${key.toLowerCase()}`)}`
   );
 
-  const THEME_LABELS = [
-    t("menu.themeVolDeNuit"),
-    t("menu.themeInkstone"),
-    t("menu.themeOffice97"),
-    t("menu.themeAuto"),
-  ];
+  const THEME_LABELS = BUILTIN_THEMES.map((theme) => t(theme.labelKey));
 
   const FONT_LABELS = [
     t("menu.fontDefault"),
@@ -176,12 +170,12 @@ export async function initMenu(cb: MenuCallbacks, init: MenuInit): Promise<void>
   }
 
   // Theme radio submenu
-  for (let i = 0; i < THEME_ORDER.length; i++) {
+  for (let i = 0; i < BUILTIN_THEMES.length; i++) {
     const idx = i;
     const item = await MenuItem.new({
-      text: radioText(THEME_LABELS[i], init.themeChoice === THEME_ORDER[i]),
+      text: radioText(THEME_LABELS[i], init.themeChoice === BUILTIN_THEMES[i].id),
       action: () => {
-        cb.onSetTheme(THEME_ORDER[idx]);
+        cb.onSetTheme(BUILTIN_THEMES[idx].id);
         setRadioActive(themeRadio, idx);
       },
     });
@@ -285,6 +279,6 @@ export function setWritingToolsEnabled(enabled: boolean): void {
 }
 
 export function updateThemeMenu(choice: ThemeChoice): void {
-  const idx = THEME_ORDER.indexOf(choice);
+  const idx = BUILTIN_THEMES.findIndex((theme) => theme.id === choice);
   if (idx >= 0) setRadioActive(themeRadio, idx);
 }

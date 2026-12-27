@@ -33,8 +33,17 @@ export function getCustomThemes(): CustomTheme[] {
   return customThemes;
 }
 
+// 順序就是選單與設定面板下拉的顯示順序。
+// labelKey 寫完整字串不用組的，搜翻譯鍵才找得到這裡
+export const BUILTIN_THEMES: readonly { id: ThemeChoice; labelKey: string }[] = [
+  { id: "vol-de-nuit", labelKey: "menu.themeVolDeNuit" },
+  { id: "inkstone", labelKey: "menu.themeInkstone" },
+  { id: "office-97", labelKey: "menu.themeOffice97" },
+  { id: "auto", labelKey: "menu.themeAuto" },
+];
+
 export function isBuiltinTheme(name: string): boolean {
-  return name === "vol-de-nuit" || name === "inkstone" || name === "office-97" || name === "auto";
+  return BUILTIN_THEMES.some((theme) => theme.id === name);
 }
 
 export type TemplateSource = "vol-de-nuit" | "inkstone";

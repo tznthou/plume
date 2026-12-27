@@ -8,6 +8,7 @@ import { ask, message } from "@tauri-apps/plugin-dialog";
 import { load, type Store } from "@tauri-apps/plugin-store";
 import { openExternal } from "./file";
 import { t } from "./i18n";
+import { baseName } from "./path-utils";
 
 export interface CodexMeta {
   path: string; // 冊根資料夾絕對路徑
@@ -223,7 +224,7 @@ export async function switchCodex(path: string): Promise<void> {
 // 不含列舉——列舉由兩入口各自取得（開冊走 pick_codex_root、切冊走 list_codex_files）。
 async function applyCodex(folder: string, files: string[], isNew: boolean): Promise<void> {
   if (isNew && !codexList.some((c) => c.path === folder)) {
-    const name = folder.split(/[/\\]/).pop() || folder;
+    const name = baseName(folder) || folder; // 根目錄（如 C:\）切出來是空字串，退回整串才有名字可顯示
     codexList = [{ path: folder, name }, ...codexList]; // 新冊置頂
     await saveCodexList();
   }

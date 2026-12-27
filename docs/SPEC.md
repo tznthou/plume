@@ -47,15 +47,17 @@ flowchart TB
 | `src/editor.ts` | 封裝 CM6：建立 EditorView（行號、lang-markdown、基礎快捷鍵）、提供 `getContent()` / `setContent()` / `onChange(cb)` | codemirror |
 | `src/renderer.ts` | **純函式** `render(md: string): string`：markdown-it（GFM + linkify + task-lists）→ highlight.js → DOMPurify | markdown-it, hljs, dompurify |
 | `src/preview.ts` | 接收 HTML 更新預覽 DOM、同步捲動（編輯→預覽單向比例式）、攔截 `a[href^="http"]` 點擊改走 opener、mermaid 圖表懶載入渲染（`securityLevel: 'strict'`，雙主題同步） | renderer 輸出, plugin-opener, mermaid（動態 import） |
-| `src/file.ts` | 開/存/另存/新增/匯出 HTML/外部路徑開檔（`openExternal`）；dirty 確認流程；維護 `DocState`（path/dirty）；更新視窗標題（`檔名 ●`）。內容唯一真相來源是 CM6 EditorState，**不另存字串副本** | plugin-dialog, plugin-fs, core(invoke) |
+| `src/file.ts` | 開/存/另存/新增/匯出 HTML/外部路徑開檔（`openExternal`）；dirty 確認流程；維護 `DocState`（path/dirty）；更新視窗標題（`檔名 ●`）。內容唯一真相來源是 CM6 EditorState，**不另存字串副本** | plugin-dialog, plugin-fs, core(invoke), path-utils |
 | `src/recent.ts` | 最近 10 筆（去重、新→舊）；讀寫 store；失效項移除 | plugin-store, file |
-| `src/codex.ts` | 冊（Codex）：開資料夾為冊、Rust 持有 dialog 核准冊 root、Rust 唯讀列舉 `.md` 建巢狀樹、點檔走 `openExternal`、多冊切換、`codex.json` 持久化（只存根路徑，每次重列舉） | plugin-dialog, plugin-store, core(invoke), file |
-| `src/theme.ts` | 佈景主題四態（`vol-de-nuit` / `inkstone` / `office-97` / `auto`）＋自訂主題載入；`matchMedia` 監聽系統明暗；store 持久化 | plugin-store, core(invoke) |
+| `src/codex.ts` | 冊（Codex）：開資料夾為冊、Rust 持有 dialog 核准冊 root、Rust 唯讀列舉 `.md` 建巢狀樹、點檔走 `openExternal`、多冊切換、`codex.json` 持久化（只存根路徑，每次重列舉） | plugin-dialog, plugin-store, core(invoke), file, path-utils |
+| `src/theme.ts` | 佈景主題四態（`vol-de-nuit` / `inkstone` / `office-97` / `auto`）＋自訂主題載入；`BUILTIN_THEMES` 是內建主題 id、順序、翻譯鍵的唯一清單（選單與下拉都由它產生）；`matchMedia` 監聽系統明暗；store 持久化 | plugin-store, core(invoke) |
 | `src/i18n.ts` | 語言包載入（`load_locales` 讀使用者 disk 語言包，缺鍵回退編譯期內嵌的 `locales/*.json`）、即時切換、DOM 翻譯（掃 `data-i18n*` 屬性）、`<html lang>` 同步 BCP 47 | plugin-store, core(invoke), locales/*.json |
-| `src/settings.ts` | 設定面板：主題選擇、語言選擇、版本顯示、更新檢查（GitHub Releases API） | theme, i18n, dialog-focus, plugin-opener |
-| `src/menu.ts` | 原生選單列（`@tauri-apps/api/menu`，JS 端建構）：Plume／檔案／編輯／檢視／分頁／輔助說明，含全部 accelerator。**accelerator 攔截 webview keydown，不會雙重觸發** | @tauri-apps/api/menu, i18n |
-| `src/shortcuts.ts` | 快捷鍵 cheat sheet 浮層（`⌘/`）：按鍵標示隨平台自適應；`role="dialog"` + `aria-modal` | i18n, dialog-focus |
-| `src/dialog-focus.ts` | Modal 浮層焦點管理（設定面板／快捷鍵浮層共用）：開啟聚焦、Tab 環繞、釋放時還原原焦點。keydown 掛 capture phase，因為 CM6 也吃 Tab 做縮排 | 無 |
+| `src/settings.ts` | 設定面板：主題選擇、語言選擇、版本顯示、更新檢查（GitHub Releases API） | theme, i18n, overlay, plugin-opener |
+| `src/menu.ts` | 原生選單列（`@tauri-apps/api/menu`，JS 端建構）：Plume／檔案／編輯／檢視／分頁／輔助說明，含全部 accelerator。**accelerator 攔截 webview keydown，不會雙重觸發** | @tauri-apps/api/menu, i18n, theme |
+| `src/shortcuts.ts` | 快捷鍵 cheat sheet 浮層（`⌘/`）：按鍵標示隨平台自適應；`role="dialog"` + `aria-modal` | i18n, overlay |
+| `src/overlay.ts` | Modal 浮層的開關流程（設定面板／快捷鍵浮層共用）：焦點鎖定與交還、關閉動畫、`transitionend` 與保底計時器收尾、丟棄前的清理 | dialog-focus |
+| `src/dialog-focus.ts` | Modal 浮層焦點管理（由 `overlay.ts` 使用）：開啟聚焦、Tab 環繞、釋放時還原原焦點。keydown 掛 capture phase，因為 CM6 也吃 Tab 做縮排 | 無 |
+| `src/path-utils.ts` | 路徑字串小工具：取檔名（`/` 與 `\` 都認）、`.md`／`.markdown` 副檔名判斷 | 無 |
 | `src/toc.ts` | 目錄導覽：預覽 DOM 擷取 h1–h6、階層縮排、點擊跳轉 | preview 輸出 |
 | `src/statusbar.ts` | 狀態列：字數／行數／渲染時間儀表、未儲存指示（`aria-live="polite"`） | editor, file, i18n |
 | `src/focus-mode.ts` | 專注模式：游標所在段落聚焦、其餘淡出（段落邊界＝空行）。CM6 extension，僅「撰」態生效 | codemirror |

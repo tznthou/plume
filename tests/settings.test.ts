@@ -163,6 +163,49 @@ describe("settings module", () => {
     expect(closed).toBe(true);
   });
 
+  it("test_settingsOverlay_backdropClick_closes", async () => {
+    const settings = await loadSettingsModule();
+    settings.initSettings();
+    settings.showSettings();
+    const overlay = document.querySelector<HTMLElement>("#settings-overlay")!;
+
+    overlay.click();
+
+    expect(overlay.hidden).toBe(true);
+  });
+
+  it("test_settingsOverlay_clickInsideCard_staysOpen", async () => {
+    const settings = await loadSettingsModule();
+    settings.initSettings();
+    settings.showSettings();
+    const overlay = document.querySelector<HTMLElement>("#settings-overlay")!;
+
+    overlay.querySelector<HTMLElement>(".settings-card")!.click();
+    overlay.querySelector<HTMLElement>("#app-version")!.click();
+
+    expect(overlay.hidden).toBe(false);
+    settings.hideSettings(); // 焦點鎖掛在 document 上，不收會漏到下一個測試
+  });
+
+  it("test_showSettings_tabAtLastControl_wrapsToFirst", async () => {
+    const settings = await loadSettingsModule();
+    settings.initSettings();
+    const first = document.querySelector<HTMLElement>("#btn-close-settings")!;
+    const last = document.querySelector<HTMLElement>("#btn-check-update")!;
+    // jsdom 不做 layout，offsetParent 恆為 null，焦點鎖會把元素當成看不見
+    for (const el of [first, last]) {
+      Object.defineProperty(el, "offsetParent", { get: () => document.body, configurable: true });
+    }
+
+    settings.showSettings();
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(first);
+    settings.hideSettings();
+  });
+
   it("test_initSettings_themeButtons_eachFiresOnlyItsOwnCallback", async () => {
     const settings = await loadSettingsModule();
     const onImportTheme = vi.fn();

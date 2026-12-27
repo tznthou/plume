@@ -104,6 +104,18 @@ describe("theme", () => {
     expect(storeMocks.data.get("theme")).toBe("emerald-forest");
   });
 
+  it("test_builtinThemes_orderAndLabels_matchMenuDisplay", async () => {
+    const { BUILTIN_THEMES } = await loadThemeModule();
+    const { t } = await import("../src/i18n");
+    // 選單與設定面板下拉照這個順序畫；翻譯鍵打錯的話 t() 會回鍵名，文字就對不上
+    expect(BUILTIN_THEMES.map((theme) => [theme.id, t(theme.labelKey)])).toEqual([
+      ["vol-de-nuit", "暗夜飛行"],
+      ["inkstone", "硯台"],
+      ["office-97", "Office 97"],
+      ["auto", "自動"],
+    ]);
+  });
+
   it("test_isBuiltinTheme", async () => {
     const theme = await loadThemeModule();
     expect(theme.isBuiltinTheme("vol-de-nuit")).toBe(true);

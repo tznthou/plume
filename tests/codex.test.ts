@@ -93,6 +93,14 @@ describe("codex store", () => {
     expect(storeMocks.data.get("codices")).toEqual([{ path: "/proj/a", name: "a" }]);
   });
 
+  it("test_openCodexFolder_rootEndsWithSeparator_usesWholePathAsName", async () => {
+    const codex = await loadCodexModule();
+    coreMocks.invoke.mockResolvedValueOnce({ root: "C:\\", files: [] });
+    await codex.openCodexFolder();
+    // 切出來的檔名是空字串；沒退回整串的話，下拉會多一個看不到字的選項
+    expect(storeMocks.data.get("codices")).toEqual([{ path: "C:\\", name: "C:\\" }]);
+  });
+
   it("test_importCodexFolder_importsAndPersists", async () => {
     const codex = await loadCodexModule();
     coreMocks.invoke.mockResolvedValueOnce({ root: "/proj/imported_a", files: ["/proj/imported_a/x.md"] });

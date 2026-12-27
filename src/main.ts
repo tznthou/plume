@@ -32,9 +32,11 @@ import {
   getActiveTab,
 } from "./file";
 import { getRecent } from "./recent";
+import { baseName, MD_EXT } from "./path-utils";
 import { initCodex, openCodexFolder, restoreCodices, importCodexFolder, deleteCurrentCodex } from "./codex";
 import {
   addedThemeIds,
+  BUILTIN_THEMES,
   copyBuiltinThemeTemplate,
   currentChoice,
   currentTheme,
@@ -153,25 +155,12 @@ function refreshThemeUI(): void {
   const current = currentChoice();
   themeSelect.options.length = 0;
 
-  const optVol = document.createElement("option");
-  optVol.value = "vol-de-nuit";
-  optVol.textContent = t("menu.themeVolDeNuit");
-  themeSelect.append(optVol);
-
-  const optInk = document.createElement("option");
-  optInk.value = "inkstone";
-  optInk.textContent = t("menu.themeInkstone");
-  themeSelect.append(optInk);
-
-  const optOffice = document.createElement("option");
-  optOffice.value = "office-97";
-  optOffice.textContent = t("menu.themeOffice97");
-  themeSelect.append(optOffice);
-
-  const optAuto = document.createElement("option");
-  optAuto.value = "auto";
-  optAuto.textContent = t("menu.themeAuto");
-  themeSelect.append(optAuto);
+  for (const theme of BUILTIN_THEMES) {
+    const opt = document.createElement("option");
+    opt.value = theme.id;
+    opt.textContent = t(theme.labelKey);
+    themeSelect.append(opt);
+  }
 
   const customThemes = getCustomThemes();
   if (customThemes.length > 0) {
@@ -413,7 +402,7 @@ async function refreshRecentUI(): Promise<void> {
   for (const f of files) {
     const opt = document.createElement("option");
     opt.value = f.path;
-    opt.textContent = f.path.split(/[/\\]/).pop() ?? f.path; // Windows 路徑為反斜線
+    opt.textContent = baseName(f.path);
     opt.title = f.path;
     recentSelect.append(opt);
   }
@@ -502,7 +491,7 @@ function renderTabs(): void {
 
   for (const tab of allTabs) {
     const isActive = tab.id === activeId;
-    const name = tab.path ? (tab.path.split(/[/\\]/).pop() ?? tab.path) : t("ui.untitled");
+    const name = tab.path ? baseName(tab.path) : t("ui.untitled");
 
     const tabEl = document.createElement("div");
     tabEl.className = "tab";
@@ -601,8 +590,6 @@ void restoreCodices(); // 啟動載入冊清單填下拉（不自動列舉，使
 renderTabs(); // 初始渲染分頁列
 
 // ----- 拖曳開檔（drag & drop .md onto window） -----
-
-const MD_EXT = /\.(md|markdown)$/i;
 
 function openExternalWithRefresh(path: string): void {
   void openExternal(path).then(refreshRecentUI);
