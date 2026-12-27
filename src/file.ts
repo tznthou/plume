@@ -152,25 +152,7 @@ export async function closeTab(id: string): Promise<boolean> {
     tabToClose.content = getContent();
   }
 
-  if (tabToClose.dirty) {
-    const wantSave = await ask(t("dialogs.unsavedChangesMessage", { file: fileNameForTab(tabToClose) }), {
-      title: t("dialogs.unsavedChangesTitle"),
-      okLabel: t("dialogs.saveLabel"),
-      cancelLabel: t("dialogs.dontSaveLabel"),
-    });
-    if (wantSave) {
-      const ok = await saveTab(tabToClose);
-      if (!ok) return false;
-    } else {
-      const confirmAbandon = await ask(t("dialogs.discardChangesMessage"), {
-        title: t("dialogs.discardChangesTitle"),
-        kind: "warning",
-        okLabel: t("dialogs.discardLabel"),
-        cancelLabel: t("dialogs.cancelLabel"),
-      });
-      if (!confirmAbandon) return false;
-    }
-  }
+  if (!(await confirmLoseChangesForTab(tabToClose))) return false;
 
   // 未存檔 dialog 期間陣列可能已被其他關閉動作挪動，不信 await 之前取的 index
   const removeAt = tabs.findIndex((t) => t.id === id);
