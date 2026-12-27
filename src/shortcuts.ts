@@ -1,10 +1,7 @@
 import { t } from "./i18n";
-import { trapFocus } from "./dialog-focus";
+import { createOverlay, type Overlay } from "./overlay";
 
 const isMac = navigator.platform.startsWith("Mac");
-
-// transitionend 可能不觸發，等動畫時間再加這段緩衝就強制收尾
-const HIDE_FALLBACK_BUFFER_MS = 100;
 
 function getGroups() {
   const MOD = isMac ? "⌘" : "Ctrl+";
@@ -40,15 +37,14 @@ function getGroups() {
   ];
 }
 
-let overlay: HTMLElement | null = null;
-let hideAbort: AbortController | null = null;
-let releaseFocus: (() => void) | null = null;
+let overlayEl: HTMLElement | null = null;
+let overlay: Overlay | null = null;
 
 function build(): HTMLElement {
   const el = document.createElement("div");
   el.className = "shortcuts-overlay";
   el.addEventListener("click", (e) => {
-    if (e.target === el) hide();
+    if (e.target === el) hideShortcuts();
   });
 
   const card = document.createElement("div");
@@ -97,58 +93,26 @@ function build(): HTMLElement {
 }
 
 function show(): void {
-  hideAbort?.abort();
-  hideAbort = null;
   if (!overlay) {
-    overlay = build();
-    document.body.appendChild(overlay);
+    overlayEl = build();
+    document.body.appendChild(overlayEl);
+    overlay = createOverlay(overlayEl, ".shortcuts-card");
   }
-  overlay.hidden = false;
-  // !releaseFocus：關閉動畫途中可再次開啟，重複 trap 會漏掉前一個 keydown handler
-  const card = overlay.querySelector<HTMLElement>(".shortcuts-card");
-  if (card && !releaseFocus) releaseFocus = trapFocus(card);
-  requestAnimationFrame(() => overlay!.classList.add("visible"));
-}
-
-function hide(): void {
-  if (!overlay) return;
-  releaseFocus?.();
-  releaseFocus = null;
-  hideAbort?.abort();
-  const ac = new AbortController();
-  hideAbort = ac;
-  overlay.classList.remove("visible");
-  const done = () => {
-    ac.abort();
-    overlay!.hidden = true;
-    hideAbort = null;
-  };
-  const style = getComputedStyle(overlay);
-  const dur = parseFloat(style.transitionDuration || "0");
-  if (dur <= 0) {
-    done();
-  } else {
-    overlay.addEventListener("transitionend", done, { once: true, signal: ac.signal });
-    setTimeout(() => { if (hideAbort === ac) done(); }, dur * 1000 + HIDE_FALLBACK_BUFFER_MS);
-  }
+  overlay.show();
 }
 
 export function toggleShortcuts(): void {
-  if (overlay && !overlay.hidden) hide();
-  else show();
+  if (!hideShortcuts()) show();
 }
 
 export function hideShortcuts(): boolean {
-  if (!overlay || overlay.hidden) return false;
-  hide();
-  return true;
+  return overlay?.hide() ?? false;
 }
 
+// 切換語言時丟掉整個浮層，下次開啟用新語言重建
 export function clearShortcutsOverlay(): void {
-  releaseFocus?.();
-  releaseFocus = null;
-  if (overlay) {
-    overlay.remove();
-    overlay = null;
-  }
+  overlay?.dispose();
+  overlay = null;
+  overlayEl?.remove();
+  overlayEl = null;
 }

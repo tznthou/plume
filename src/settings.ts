@@ -1,17 +1,13 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { t } from "./i18n";
-import { trapFocus } from "./dialog-focus";
+import { createOverlay, type Overlay } from "./overlay";
 
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/tznthou/plume/releases/latest";
 const GITHUB_LATEST_RELEASE_URL = "https://github.com/tznthou/plume/releases/latest";
 const UPDATE_CHECK_TIMEOUT_MS = 10_000;
-// transitionend 可能不觸發，等動畫時間再加這段緩衝就強制收尾
-const HIDE_FALLBACK_BUFFER_MS = 100;
 
-let overlay: HTMLElement | null = null;
-let hideAbort: AbortController | null = null;
-let releaseFocus: (() => void) | null = null;
+let overlay: Overlay | null = null;
 
 export interface ReleaseAsset {
   name: string;
@@ -223,7 +219,8 @@ export function initSettings(options?: {
   onImportTheme?: () => void;
   onCopyThemeTemplate?: () => void;
 }): void {
-  overlay = document.querySelector<HTMLElement>("#settings-overlay");
+  const overlayEl = document.querySelector<HTMLElement>("#settings-overlay");
+  overlay = overlayEl && createOverlay(overlayEl, ".settings-card");
   const btnSettings = document.querySelector<HTMLButtonElement>("#btn-settings");
   const btnClose = document.querySelector<HTMLButtonElement>("#btn-close-settings");
   const versionEl = document.querySelector<HTMLElement>("#app-version");
@@ -260,44 +257,15 @@ export function initSettings(options?: {
     options?.onCopyThemeTemplate?.();
   });
 
-  overlay?.addEventListener("click", (e) => {
-    if (e.target === overlay) hideSettings();
+  overlayEl?.addEventListener("click", (e) => {
+    if (e.target === overlayEl) hideSettings();
   });
 }
 
 export function showSettings(): void {
-  if (!overlay) return;
-  hideAbort?.abort();
-  hideAbort = null;
-  overlay.hidden = false;
-  // 卡片掛著 aria-modal="true"，得真的把焦點關進來才不算對輔助技術謊報。
-  // 檢查 releaseFocus 是因為關閉動畫途中可以再次開啟（hideAbort 那條路）：
-  // 重複 trap 會讓前一個 keydown handler 拆不掉，開啟前的焦點也跟著丟掉
-  const card = overlay.querySelector<HTMLElement>(".settings-card");
-  if (card && !releaseFocus) releaseFocus = trapFocus(card);
-  requestAnimationFrame(() => overlay!.classList.add("visible"));
+  overlay?.show();
 }
 
 export function hideSettings(): boolean {
-  if (!overlay || overlay.hidden) return false;
-  releaseFocus?.();
-  releaseFocus = null;
-  hideAbort?.abort();
-  const ac = new AbortController();
-  hideAbort = ac;
-  overlay.classList.remove("visible");
-  const done = () => {
-    ac.abort();
-    if (overlay) overlay.hidden = true;
-    hideAbort = null;
-  };
-  const style = getComputedStyle(overlay);
-  const dur = parseFloat(style.transitionDuration || "0");
-  if (dur <= 0) {
-    done();
-  } else {
-    overlay.addEventListener("transitionend", done, { once: true, signal: ac.signal });
-    setTimeout(() => { if (hideAbort === ac) done(); }, dur * 1000 + HIDE_FALLBACK_BUFFER_MS);
-  }
-  return true;
+  return overlay?.hide() ?? false;
 }

@@ -52,10 +52,11 @@ flowchart TB
 | `src/codex.ts` | 冊（Codex）：開資料夾為冊、Rust 持有 dialog 核准冊 root、Rust 唯讀列舉 `.md` 建巢狀樹、點檔走 `openExternal`、多冊切換、`codex.json` 持久化（只存根路徑，每次重列舉） | plugin-dialog, plugin-store, core(invoke), file, path-utils |
 | `src/theme.ts` | 佈景主題四態（`vol-de-nuit` / `inkstone` / `office-97` / `auto`）＋自訂主題載入；`matchMedia` 監聽系統明暗；store 持久化 | plugin-store, core(invoke) |
 | `src/i18n.ts` | 語言包載入（`load_locales` 讀使用者 disk 語言包，缺鍵回退編譯期內嵌的 `locales/*.json`）、即時切換、DOM 翻譯（掃 `data-i18n*` 屬性）、`<html lang>` 同步 BCP 47 | plugin-store, core(invoke), locales/*.json |
-| `src/settings.ts` | 設定面板：主題選擇、語言選擇、版本顯示、更新檢查（GitHub Releases API） | theme, i18n, dialog-focus, plugin-opener |
+| `src/settings.ts` | 設定面板：主題選擇、語言選擇、版本顯示、更新檢查（GitHub Releases API） | theme, i18n, overlay, plugin-opener |
 | `src/menu.ts` | 原生選單列（`@tauri-apps/api/menu`，JS 端建構）：Plume／檔案／編輯／檢視／分頁／輔助說明，含全部 accelerator。**accelerator 攔截 webview keydown，不會雙重觸發** | @tauri-apps/api/menu, i18n |
-| `src/shortcuts.ts` | 快捷鍵 cheat sheet 浮層（`⌘/`）：按鍵標示隨平台自適應；`role="dialog"` + `aria-modal` | i18n, dialog-focus |
-| `src/dialog-focus.ts` | Modal 浮層焦點管理（設定面板／快捷鍵浮層共用）：開啟聚焦、Tab 環繞、釋放時還原原焦點。keydown 掛 capture phase，因為 CM6 也吃 Tab 做縮排 | 無 |
+| `src/shortcuts.ts` | 快捷鍵 cheat sheet 浮層（`⌘/`）：按鍵標示隨平台自適應；`role="dialog"` + `aria-modal` | i18n, overlay |
+| `src/overlay.ts` | Modal 浮層的開關流程（設定面板／快捷鍵浮層共用）：焦點鎖定與交還、關閉動畫、`transitionend` 與保底計時器收尾、丟棄前的清理 | dialog-focus |
+| `src/dialog-focus.ts` | Modal 浮層焦點管理（由 `overlay.ts` 使用）：開啟聚焦、Tab 環繞、釋放時還原原焦點。keydown 掛 capture phase，因為 CM6 也吃 Tab 做縮排 | 無 |
 | `src/path-utils.ts` | 路徑字串小工具：取檔名（`/` 與 `\` 都認）、`.md`／`.markdown` 副檔名判斷 | 無 |
 | `src/toc.ts` | 目錄導覽：預覽 DOM 擷取 h1–h6、階層縮排、點擊跳轉 | preview 輸出 |
 | `src/statusbar.ts` | 狀態列：字數／行數／渲染時間儀表、未儲存指示（`aria-live="polite"`） | editor, file, i18n |
