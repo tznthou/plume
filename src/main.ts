@@ -32,6 +32,7 @@ import {
   getActiveTab,
 } from "./file";
 import { getRecent } from "./recent";
+import { baseName, MD_EXT } from "./path-utils";
 import { initCodex, openCodexFolder, restoreCodices, importCodexFolder, deleteCurrentCodex } from "./codex";
 import {
   addedThemeIds,
@@ -413,7 +414,7 @@ async function refreshRecentUI(): Promise<void> {
   for (const f of files) {
     const opt = document.createElement("option");
     opt.value = f.path;
-    opt.textContent = f.path.split(/[/\\]/).pop() ?? f.path; // Windows 路徑為反斜線
+    opt.textContent = baseName(f.path);
     opt.title = f.path;
     recentSelect.append(opt);
   }
@@ -502,7 +503,7 @@ function renderTabs(): void {
 
   for (const tab of allTabs) {
     const isActive = tab.id === activeId;
-    const name = tab.path ? (tab.path.split(/[/\\]/).pop() ?? tab.path) : t("ui.untitled");
+    const name = tab.path ? baseName(tab.path) : t("ui.untitled");
 
     const tabEl = document.createElement("div");
     tabEl.className = "tab";
@@ -601,8 +602,6 @@ void restoreCodices(); // 啟動載入冊清單填下拉（不自動列舉，使
 renderTabs(); // 初始渲染分頁列
 
 // ----- 拖曳開檔（drag & drop .md onto window） -----
-
-const MD_EXT = /\.(md|markdown)$/i;
 
 function openExternalWithRefresh(path: string): void {
   void openExternal(path).then(refreshRecentUI);

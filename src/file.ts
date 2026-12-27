@@ -13,6 +13,7 @@ import { escapeHtml, render } from "./renderer";
 import { addRecent, removeRecent } from "./recent";
 import { invalidateMermaidTheme, KATEX_MAX_SIZE } from "./preview";
 import { t } from "./i18n";
+import { baseName, MD_EXT } from "./path-utils";
 
 export interface Tab {
   id: string;
@@ -77,20 +78,18 @@ export function onLoad(cb: (kind: LoadKind) => void): void {
 }
 
 function fileName(): string {
-  const active = getActiveTab();
-  if (active.path === null) return t("ui.untitled");
-  return active.path.split(/[/\\]/).pop() ?? active.path;
+  return fileNameForTab(getActiveTab());
 }
 
 function fileNameForTab(tab: Tab): string {
   if (tab.path === null) return t("ui.untitled");
-  return tab.path.split(/[/\\]/).pop() ?? tab.path;
+  return baseName(tab.path);
 }
 
 async function updateTitle(): Promise<void> {
   const active = getActiveTab();
   dirtyListener?.(active.dirty);
-  const name = fileName().replace(/\.(md|markdown)$/i, "");
+  const name = fileName().replace(MD_EXT, "");
   document.title = name;
   await getCurrentWindow().setTitle(`${fileName()}${active.dirty ? " ●" : ""}`);
 }
@@ -222,8 +221,7 @@ async function saveTab(tab: Tab): Promise<boolean> {
 async function writeToPath(tab: Tab, path: string): Promise<boolean> {
   const collision = tabs.find((x) => x.id !== tab.id && x.path === path);
   if (collision) {
-    const name = path.split(/[/\\]/).pop() ?? path;
-    await message(t("dialogs.pathCollisionMessage", { path: name }), { title: t("dialogs.pathCollisionTitle"), kind: "error" });
+    await message(t("dialogs.pathCollisionMessage", { path: baseName(path) }), { title: t("dialogs.pathCollisionTitle"), kind: "error" });
     return false;
   }
   try {
@@ -447,7 +445,7 @@ export async function copyHtml(): Promise<void> {
 export async function exportHtml(): Promise<void> {
   const target = await save({
     filters: [{ name: "HTML", extensions: ["html"] }],
-    defaultPath: fileName().replace(/\.(md|markdown)$/i, "") + ".html",
+    defaultPath: fileName().replace(MD_EXT, "") + ".html",
   });
   if (target === null) return;
   // 經 render() 輸出 = 已過 DOMPurify，sanitize 不可被匯出繞過（SPEC 安全規格）
