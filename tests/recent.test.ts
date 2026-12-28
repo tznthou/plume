@@ -60,4 +60,32 @@ describe("recent", () => {
     const recent = await loadRecentModule();
     expect(await recent.getRecent()).toEqual([]);
   });
+
+  it("test_recent_writeFails_warnsAndNextWritePersists", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const recent = await loadRecentModule();
+    await recent.addRecent("/docs/a.md");
+    storeMocks.fakeStore.save.mockRejectedValueOnce(new Error("disk full"));
+
+    await expect(recent.addRecent("/docs/b.md")).resolves.toBeUndefined();
+    storeMocks.fakeStore.save.mockRejectedValueOnce(new Error("disk full"));
+    await expect(recent.removeRecent("/docs/a.md")).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(2);
+
+    await recent.addRecent("/docs/c.md"); // 磁碟恢復後照常運作
+    expect((await recent.getRecent()).map((f) => f.path)).toEqual(["/docs/c.md", "/docs/b.md"]);
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it("test_recent_remove_existingPath_keepsOthersUntouched", async () => {
+    const recent = await loadRecentModule();
+    for (const path of ["/docs/a.md", "/docs/b.md", "/docs/c.md"]) await recent.addRecent(path);
+    const before = await recent.getRecent();
+    expect(before.every((f) => !Number.isNaN(Date.parse(f.lastOpened)))).toBe(true);
+
+    await recent.removeRecent("/docs/b.md");
+
+    expect(await recent.getRecent()).toEqual([before[0], before[2]]);
+  });
 });
