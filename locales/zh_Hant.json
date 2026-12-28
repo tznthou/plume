@@ -19,6 +19,8 @@
     "readModeDesc": "閱：閱讀",
     "recentFiles": "最近檔案",
     "switchCodex": "切換冊",
+    "switchCodexPlaceholder": "切換冊…",
+    "noCodex": "尚無冊",
     "openCodexFolder": "開啟冊資料夾",
     "importCodexFolder": "匯入冊資料夾",
     "deleteCodex": "刪除冊",
