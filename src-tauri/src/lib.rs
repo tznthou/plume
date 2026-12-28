@@ -3229,22 +3229,60 @@ mod tests {
         assert!(resolved.is_err(), "看不出是不是連結時應拒絕");
     }
 
+    // 管道測試每一步最多等這麼久。沒有時限的話，出錯時整個 CI job 會一直等。
+    #[cfg(unix)]
+    const PIPE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[cfg(unix)]
+    fn make_pipe(dir: &Path) -> PathBuf {
+        let pipe = dir.join("pipe.md");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        pipe
+    }
+
+    // 打開讀取端（卡住的寫入才會繼續），等 saved 送來存檔結果，回傳讀到的內容。
+    // 不能用會等待的開法：macOS 偶爾會漏掉「寫入端已關閉」的通知，讀取端就永遠等下去
+    // （實測約數萬次一次，跟我們的程式無關）。
+    #[cfg(unix)]
+    fn read_pipe_until_saved<E: std::fmt::Debug>(
+        pipe: &Path,
+        saved: &std::sync::mpsc::Receiver<Result<(), E>>,
+    ) -> String {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(pipe)
+            .unwrap_or_else(|e| panic!("讀管道：讀取端開不了: {e}，存檔: {:?}", saved.try_recv()));
+        let result = saved.recv_timeout(PIPE_LIMIT);
+        let mut content = Vec::new();
+        let read = reader.read_to_end(&mut content);
+        let content = String::from_utf8_lossy(&content).into_owned();
+        match result {
+            Ok(Ok(())) => content,
+            Ok(Err(e)) => panic!("讀管道：存檔失敗: {e:?}，已讀到 {content:?}（{read:?}）"),
+            Err(e) => panic!("讀管道：存檔沒有回應: {e}，已讀到 {content:?}（{read:?}）"),
+        }
+    }
+
     // 具名管道不能換檔：換了它就變成一般檔，等在另一頭的程式永遠收不到內容。
     #[cfg(unix)]
     #[test]
     fn save_writes_into_named_pipe() {
         use std::os::unix::fs::FileTypeExt;
         let (base, _) = dir_with_note("save_writes_into_named_pipe");
-        let pipe = base.join("pipe.md");
-        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-        let reader = std::thread::spawn({
+        let pipe = make_pipe(&base);
+        let (saved, wait_saved) = std::sync::mpsc::channel();
+        std::thread::spawn({
             let pipe = pipe.clone();
-            move || std::fs::read_to_string(pipe).unwrap()
+            move || saved.send(save(&pipe, &STEPS))
         });
-        save(&pipe, &STEPS).unwrap();
+        let content = read_pipe_until_saved(&pipe, &wait_saved);
         let still_pipe = std::fs::symlink_metadata(&pipe).unwrap().file_type().is_fifo();
         assert!(still_pipe, "管道被換成一般檔");
-        assert_eq!(reader.join().unwrap(), NEW_NOTE);
+        assert_eq!(content, NEW_NOTE);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -3917,18 +3955,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn save_command_over_ipc_does_not_block_the_caller() {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
         use std::sync::mpsc::channel;
-        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
-        const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
-
         let (base, note) = dir_with_note("save_command_over_ipc_does_not_block_the_caller");
         let app = app_with_fs_scope();
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default());
         let window = window.build().unwrap();
-        // 在另一條執行緒送出，回傳兩個通知：呼叫端返回了、指令回應了。每一步都用 LIMIT 等，
-        // 不用 join 或 get_ipc_response：它們沒有時限，出錯時整個 CI job 會一直等。
+        // 在另一條執行緒送出，回傳兩個通知：呼叫端返回了、指令回應了。每一步都用 PIPE_LIMIT
+        // 等，不用 join 或 get_ipc_response：它們沒有時限。
         let invoke = |path: &Path| {
             let request = tauri::webview::InvokeRequest {
                 cmd: "save_markdown_file".into(),
@@ -3957,37 +3990,24 @@ mod tests {
         };
 
         let (_, response) = invoke(&note);
-        let response = response.recv_timeout(LIMIT);
+        let response = response.recv_timeout(PIPE_LIMIT);
         let err = response.expect("第一步（未授權）：指令沒有回應").expect_err("未授權應拒絕");
         assert_eq!(err["originalDamaged"], false, "{err}");
         assert!(err["message"].as_str().unwrap().contains("forbidden path"), "{err}");
 
         // 沒有人讀的具名管道會讓寫入一直等，藉此看呼叫端有沒有跟著等。
-        let pipe = base.join("pipe.md");
-        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let pipe = make_pipe(&base);
         app.fs_scope().allow_file(&pipe).unwrap();
         let (returned, response) = invoke(&pipe);
-        if let Err(e) = returned.recv_timeout(LIMIT) {
+        if let Err(e) = returned.recv_timeout(PIPE_LIMIT) {
             panic!("第二步：存檔占住了呼叫它的執行緒: {e}，指令回應: {:?}", response.try_recv());
         }
         if let Ok(early) = response.try_recv() {
             panic!("第二步：還沒有人讀，指令就結束了: {early:?}");
         }
 
-        // 開了讀取端，卡住的寫入才會結束。不能用會等待的開法：macOS 偶爾會漏掉「寫入端已關閉」
-        // 的通知，讀取端就永遠等下去（實測約數萬次一次，跟我們的程式無關）。
-        let mut reader = std::fs::OpenOptions::new();
-        let mut reader = reader.read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
-        let response = response.recv_timeout(LIMIT);
-        let mut content = Vec::new();
-        let read = reader.read_to_end(&mut content);
-        let content = String::from_utf8_lossy(&content);
-        match response {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => panic!("第三步：存檔失敗: {e}，已讀到 {content:?}（{read:?}）"),
-            Err(e) => panic!("第三步：指令沒有回應: {e}，已讀到 {content:?}（{read:?}）"),
-        }
-        assert_eq!(content, NEW_NOTE, "第三步：內容不對（{read:?}）");
+        let content = read_pipe_until_saved(&pipe, &response);
+        assert_eq!(content, NEW_NOTE, "第三步：內容不對");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
