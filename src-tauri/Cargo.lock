@@ -2498,6 +2498,9 @@ dependencies = [
 name = "plume"
 version = "0.17.1"
 dependencies = [
+ "libc",
+ "objc2",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tauri",
@@ -2507,6 +2510,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-persisted-scope",
  "tauri-plugin-store",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

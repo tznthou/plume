@@ -207,7 +207,7 @@ async function saveTab(tab: Tab): Promise<boolean> {
   }
 }
 
-// 檔案外掛先清空原檔再寫入，失敗時磁碟上的檔可能已不完整，分頁不能再當成已存
+// 存檔失敗後，磁碟上的內容不一定還跟分頁一致（最壞是退回直接寫入時寫到一半），分頁不能再當成已存
 function markWriteFailed(tab: Tab): void {
   tab.dirty = true;
   if (tab.id === activeTabId) {
@@ -215,6 +215,22 @@ function markWriteFailed(tab: Tab): void {
     updateTitle().catch((e) => console.warn("updateTitle failed in markWriteFailed:", e));
   }
   notifyTabsChange();
+}
+
+// save_markdown_file 的錯誤（src-tauri/src/lib.rs 的 SaveError）。
+// command 還沒執行就失敗時（例如參數不合），Tauri 給的是字串，那時原檔一定沒動過。
+interface SaveError {
+  message: string;
+  originalDamaged: boolean;
+}
+
+function isSaveError(e: unknown): e is SaveError {
+  return typeof e === "object" && e !== null && "originalDamaged" in e;
+}
+
+async function writeMarkdown(path: string, content: string): Promise<void> {
+  // 落單的 surrogate（例如被切成一半的 emoji）會讓 IPC 的 JSON 解析失敗，換成 U+FFFD，與 TextEncoder 一致
+  await invoke("save_markdown_file", { path, contents: content.replace(/\p{Surrogate}/gu, "\uFFFD") });
 }
 
 async function writeToPath(tab: Tab, path: string): Promise<boolean> {
@@ -229,10 +245,10 @@ async function writeToPath(tab: Tab, path: string): Promise<boolean> {
   try {
     const contentToSave = currentContent(tab);
     try {
-      await writeTextFile(path, contentToSave);
+      await writeMarkdown(path, contentToSave);
     } catch (e) {
-      if (path === tab.path) {
-        markWriteFailed(tab);
+      if (path === tab.path) markWriteFailed(tab);
+      if (isSaveError(e) && e.originalDamaged) {
         damagedHint = `\n\n${t("dialogs.saveFailedDamagedHint")}`;
       }
       throw e;
@@ -249,7 +265,8 @@ async function writeToPath(tab: Tab, path: string): Promise<boolean> {
     notifyTabsChange();
     return true;
   } catch (e) {
-    await message(t("dialogs.saveFailedMessage", { error: String(e) }) + damagedHint, { title: t("dialogs.saveFailedTitle"), kind: "error" });
+    const reason = isSaveError(e) ? e.message : String(e);
+    await message(t("dialogs.saveFailedMessage", { error: reason }) + damagedHint, { title: t("dialogs.saveFailedTitle"), kind: "error" });
     return false;
   }
 }

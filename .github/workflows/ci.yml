@@ -84,3 +84,30 @@ jobs:
       # 刻意不加 cargo fmt --check：build.rs 目前與 rustfmt 有差異，把它納入等於逼這條
       # 補 CI 的 PR 順手改格式。要收 fmt 就另開一個 PR 先把格式對齊。
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+
+  rust-windows:
+    name: Rust on Windows (cargo test)
+    # 存檔在 Windows 走的是另一套系統功能（ReplaceFileW），#[cfg(windows)] 的測試只有在這裡跑得到。
+    # 少了這個 job，要等推 tag 發版時 release.yml 才第一次在 Windows 上編譯與測試，壞了 release 就卡在 draft。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # 同上面的 rust job。Windows 預設的 shell 是 PowerShell，這行用的是 bash 語法，要指定。
+      - name: Read rust toolchain
+        id: rust
+        shell: bash
+        run: echo "channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # 不跑 clippy：run() 裡處理 macOS 開檔事件的變數在 Windows 上沒用到，-D warnings 會直接失敗。
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked

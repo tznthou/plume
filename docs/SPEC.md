@@ -22,13 +22,13 @@ flowchart TB
         store["plugin-store"]
         pscope["plugin-persisted-scope"]
         opener["plugin-opener"]
-        cmd["自訂 command（11 個）<br/>檔案：grant_scope / get_opened_urls<br/>冊：pick_codex_root / list_codex_files / delete_codex_folder<br/>i18n：load_locales / open_locales_dir<br/>主題：load_custom_themes / open_themes_dir / import_theme_file / copy_builtin_theme_template"]
+        cmd["自訂 command（12 個）<br/>檔案：grant_scope / get_opened_urls / save_markdown_file<br/>冊：pick_codex_root / list_codex_files / delete_codex_folder<br/>i18n：load_locales / open_locales_dir<br/>主題：load_custom_themes / open_themes_dir / import_theme_file / copy_builtin_theme_template"]
     end
     editor -- "updateListener<br/>debounce 50ms" --> renderer --> preview
     main --> editor & file & recent & codex & i18n & theme
     file -- IPC --> dialog & fs
     main -- "get_opened_urls<br/>open_locales_dir" --> cmd
-    file -- "grant_scope" --> cmd
+    file -- "grant_scope / save_markdown_file" --> cmd
     codex -- "pick_codex_root / list_codex_files<br/>唯讀列舉，不授權 fs scope" --> cmd
     codex -- "delete_codex_folder<br/>從核准清單移除冊 root" --> cmd
     i18n -- "load_locales" --> cmd
@@ -64,7 +64,7 @@ flowchart TB
 | `src/typewriter.ts` | 打字機模式：游標行固定畫面垂直中央。CM6 extension，僅「撰」態生效 | codemirror |
 | `src/reading-prefs.ts` | 閱讀字型（預設／Serif／Sans／Mono）與字級（12–24px），store 持久化 | plugin-store |
 | `src/context-menu.ts` | 自訂右鍵選單：編輯區剪下／複製／貼上／全選，預覽區複製／全選。取代原生選單以擋掉會毀掉未存內容的「重新載入」 | i18n |
-| `src-tauri/src/lib.rs` | Tauri builder：註冊五個官方 plugin ＋ **11 個自訂 command**——檔案兩個（`grant_scope` / `get_opened_urls`）、冊三個（`pick_codex_root` / `list_codex_files` / `delete_codex_folder`）、i18n 兩個（`load_locales` / `open_locales_dir`）、主題四個（`load_custom_themes` / `open_themes_dir` / `import_theme_file` / `copy_builtin_theme_template`）；`RunEvent::Opened` 檔案關聯處理 | tauri plugins, tauri-plugin-fs(FsExt), tauri-plugin-opener |
+| `src-tauri/src/lib.rs` | Tauri builder：註冊五個官方 plugin ＋ **12 個自訂 command**——檔案三個（`grant_scope` / `get_opened_urls` / `save_markdown_file`）、冊三個（`pick_codex_root` / `list_codex_files` / `delete_codex_folder`）、i18n 兩個（`load_locales` / `open_locales_dir`）、主題四個（`load_custom_themes` / `open_themes_dir` / `import_theme_file` / `copy_builtin_theme_template`）；`RunEvent::Opened` 檔案關聯處理 | tauri plugins, tauri-plugin-fs(FsExt), tauri-plugin-opener |
 
 ## IPC 邊界與權限（capabilities）
 
@@ -76,7 +76,8 @@ flowchart TB
 | 存檔對話框 | `plugin-dialog` `save()` | `dialog:allow-save` |
 | 訊息/確認框 | `plugin-dialog` `ask()/message()` | `dialog:allow-ask`, `dialog:allow-message` |
 | 讀文字檔 | `plugin-fs` `readTextFile()` | `fs:allow-read-text-file`（scope 僅 dialog 授權路徑） |
-| 寫文字檔 | `plugin-fs` `writeTextFile()` | `fs:allow-write-text-file`（同上） |
+| 存 Markdown 檔 | `invoke("save_markdown_file", { path, contents })` | `allow-save-markdown-file`（自訂 command；只接受 fs scope 已允許的路徑，先寫暫存檔再請系統換掉原檔。見下方「Markdown 存檔」） |
+| 匯出 HTML 寫檔 | `plugin-fs` `writeTextFile()` | `fs:allow-write-text-file`（scope 僅 dialog 授權路徑；先清空再寫入，匯出檔是可重新產生的副本） |
 | 最近檔案持久化 | `plugin-store` | `store:default` |
 | 跨 session 路徑授權 | `plugin-persisted-scope` | （自動，無前端 API） |
 | 外開連結 | `plugin-opener` `openUrl()` | `opener:allow-open-url` |
@@ -105,6 +106,54 @@ flowchart TB
 冊（Codex）的開冊入口是 `pick_codex_root`：Rust 端持有原生資料夾 dialog，使用者實際選取的 canonical root 才會加入 approved-roots 白名單，並持久化於 `app_local_data_dir/codex_roots.json` 私有檔（不經 store plugin、不開 fs scope，前端與 XSS 無法任意寫入）。`list_codex_files` 只接受已核准 root，拒絕任意前端傳入路徑，避免 XSS 直接枚舉任意資料夾檔名。
 
 冊列舉本身仍以純 Rust `std::fs::read_dir` 遞迴列出 `.md` 路徑（後端不受 Tauri fs scope 限制）、**完全不呼叫 fs scope 授權**——「能列目錄」與「能讀檔內容」分離，列舉不等於可讀。使用者點某個 `.md` 才沿用 `grant_scope` 單檔授權，per-file 承重牆零增量（決策 46 方案 B）。列舉端 skip symlink + 深度上限 16，避免回傳 scope 外捷徑路徑或迴圈。
+
+### Markdown 存檔（`save_markdown_file`）
+
+`writeTextFile` 會先清空原檔再寫入，磁碟滿時原檔就沒了，所以 Markdown 存檔改由這個 command 負責：
+
+1. **權限**：與 `writeTextFile` 問同一個 fs scope，含 `..` 的路徑一律拒絕。另外把 symlink 與資料夾解析成真實位置再問一次——scope 只追一層連結，檔還不存在時只比字面路徑，單靠它擋不住連結把寫入帶到範圍外。不在範圍內就拒絕，什麼都不寫。
+2. **換檔**（檔案已存在）：新內容寫進暫存檔並 sync，再請系統換上。寫入失敗時原檔一個位元組都不動。磁碟不支援 sync 時略過 sync。
+   - macOS：暫存檔放在系統給的 `itemReplacementDirectory`，用 `replaceItemAtURL` 換上，權限與 ACL 由系統搬。系統換檔會丟掉一部分延伸屬性（資源分支、`FinderInfo`、`TextEncoding`、`quarantine`，以及名稱帶 `#C`、`#N` 旗標的），所以換檔前先把原檔的延伸屬性全部放到暫存檔上。這一步失敗時原檔還沒被動過：放不進去或讀不到就改走第 7 點，空間不足、I/O 錯誤就報錯。設完會核對大小：HFS+ 空間不夠放資源分支時，系統仍回報成功、其實沒存，這時當成空間不足。`com.apple.*` 只核對資源分支、`FinderInfo`、`TextEncoding`、`metadata:*`，其他由系統管理、可能被改寫，不核對；系統不准設（EPERM）而略過的也不核對。
+   - Windows：暫存檔與備份檔（`.plume-*.tmp`）放在原檔旁邊，用 `ReplaceFileW` 換上。暫存檔在建立的同時就設成只有建立者能用、不繼承資料夾的權限；寫入內容之前再從 handle 讀回來確認，對不上或讀不到就清掉空的暫存檔，改走第 7 點。沒有權限機制的磁碟（FAT、exFAT，看 `FILE_PERSISTENT_ACLS`）略過確認；查不到磁碟資訊時（微軟文件寫 SMB 不支援這個查詢）一樣讀回來確認，只有建立者能用就照常換檔。「查不到、讀不到」只認錯誤碼 1、5、50、87、120、124、1314、1350，空間不足、I/O、網路中斷等其他錯誤直接報錯。「建立者」是檔案的擁有者：依微軟文件，擁有者取自存取權杖的預設擁有者，以系統管理員身分執行時可能是整個 Administrators 群組。
+3. **換到一半失敗**：先查原位與系統回報的位置（Windows 是備份檔名），結果分成在、不在、查不到。
+   - 原檔確定被移走、原位空著：放回去，存檔報錯。
+   - 原檔確定不見、原位空著：放上新內容，算存檔成功。這時權限只有建立者能用。
+   - 其他情況，包含任何一處查不到、名字被別的檔占走、放不回去：舊內容與新內容都留著，錯誤訊息說出兩者的位置。
+   - 放回與放上都不覆蓋：名字已經有檔就失敗。macOS 的磁碟不支援「不覆蓋改名」時改用硬連結，再不行（FAT、exFAT）就建新檔複製內容，這時檔案日期不會保留，權限變成只有建立者能用，ACL 不會搬。
+4. **新檔**（檔案不存在）：直接在原位以「已存在就失敗」的方式建立。從解析路徑時第一次查到不存在開始就只走這條路，之後才出現的同名檔一律不動，回報 AlreadyExists。寫到一半失敗時先清空再刪掉自己建的檔；macOS 上若資料夾的 ACL 讓它刪不掉，留下的是空檔，繼承來的 ACL 還在，錯誤訊息會說出位置。
+5. **symlink**：更新它指向的檔，連結本身保留。
+6. **唯讀檔**：拒絕並報錯。換檔只看資料夾權限，所以會先確認原檔可寫。
+7. **退回直接寫入**：原檔可寫，但系統因為權限不准換檔（資料夾不讓建檔、ACL 禁止刪除或禁止讀屬性、擁有者或群組換不回來、Windows 上別的程式開著該檔或暫存檔的權限限制不住），或磁碟不支援換檔時，改用先清空再寫入，否則這些檔會變成存不了。空間不足、檔案太大、I/O 錯誤一律不退回。**走這條路時若寫入失敗，原檔仍可能受損。**
+   - 清空之前先確認磁碟另外放得下一整份新內容。確定空間不足（含超過配額）就報錯，原檔不動；查不出來（不支援、不准查等其他錯誤）就照舊寫入，不擋。新內容是空的就不確認。確認之後空間仍可能被別的程式用掉，所以寫入還是可能失敗。
+     - macOS：用 `F_PREALLOCATE` 真的要一次空間，要不到時檔案完全不變（APFS、HFS+、FAT32、exFAT 實測）。要到的空間會在清空時釋放，或由新內容用掉。網路磁碟沒有實測，只讀過蘋果公開的原始碼：NFS 沒有實作這個操作，會回不支援，照舊寫入；SMB 會向伺服器要空間，由伺服器決定給不給。
+     - Windows：用 `GetDiskFreeSpaceExW` 查這個使用者能用的空間，不碰原檔。依微軟文件，這個數字會算進配額，並需要能列出該資料夾；磁碟回報總容量是 0 時當成查不出來。一般磁碟的查詢由 CI 的 Windows 測試涵蓋；配額與網路磁碟只依據文件，沒有實測。
+   - 例外：macOS 的 FAT32、exFAT 把延伸屬性存在旁邊的 `._檔名`，列不出屬性時系統換不了檔，但內容寫得進去。實測有兩種：`._檔名` 壞掉；或 `._檔名` 正常，但有屬性的**名稱**含非 ASCII 字元（內容是中文沒關係，Finder 標籤不受影響）。這種檔不先清空：
+     1. 在原檔旁邊寫好一份完整的新內容（`plume-unsaved-*.md`）並 sync。失敗就報錯，原檔不動、不留殘檔。
+     2. 新內容比原檔長時，先把原檔撐大到新的長度，確認放得下。空間不足就縮回原長度、刪掉旁邊那份並報錯，原檔的內容與長度都沒變。
+     3. 寫入新內容，把長度改成剛好等於新內容並 sync，成功後刪掉旁邊那份。
+     - 動過原檔之後出了別的錯（磁碟出錯、隨身碟被拔掉、縮不回原長度），原檔仍可能受損；旁邊那份會留著，錯誤訊息說出位置。
+     - 那份放在原檔旁邊而不是系統的暫存資料夾，是因為那裡是隱藏的，而且 FAT、exFAT 上搬出來等於再複製一次，磁碟滿時會失敗。
+8. **清理**：暫存檔、暫存資料夾、備份檔都會刪掉。刪不掉時存檔結果不變，路徑印到 stderr。
+
+失敗時回傳 `{ message, originalDamaged }`。`originalDamaged` 只有在直接寫入已經動過原檔、又不能確定它完好時是 `true`。
+
+換檔之後的屬性：
+
+| 平台 | 保留 | 不保留 |
+|------|------|--------|
+| macOS | 擁有者、群組、權限、ACL、建立日期、延伸屬性（資源分支、Finder 標籤、`FinderInfo`、`TextEncoding`、`quarantine`、`macl`、自訂屬性） | 「隱藏」旗標（`chflags hidden`）。`com.apple.provenance` 由系統管理，會變成 Plume 的值，直接寫入也一樣。其他一般程式設不了的 `com.apple.*` 屬性交給系統，不擋存檔 |
+| Windows（依微軟文件） | ACL、替代資料流、建立日期、加密與壓縮狀態 | 文件沒有提到擁有者，可能變成存檔的人 |
+
+已知限制：
+
+- 存檔途中，上層資料夾被別的程式換成連結時，內容會寫到連結指向的地方，可能在授權範圍外。兩次範圍檢查都在寫入之前，擋不住之後才發生的替換。
+- 在存檔視窗選定檔名之後、這個 command 開始之前才出現的同名檔，會被當成原檔換掉。
+- 硬連結會因換檔而斷開：存檔後只有這個檔名是新內容，其他名字仍指向舊內容。
+- macOS 外接磁碟的根目錄會出現系統建的隱藏資料夾 `.TemporaryItems`，內容會清掉，資料夾本身由系統管理。
+- 走第 7 點直接寫入的檔，磁碟要另外放得下一整份新內容，即使新內容比原檔短也一樣，放不下就存不了（查得出空間時）。macOS 上的 SMB 網路磁碟若還有空間卻回報不足，也會存不了，原檔不動（讀原始碼推論，沒有實測）。
+- 列不出延伸屬性的檔（第 7 點的例外）存檔時，磁碟要另外放得下一份完整的新內容，加上原檔變長的部分，放不下就存不了。
+- Windows 的 FAT、exFAT 上，另存新檔途中才出現同名檔時，錯誤可能是系統原本的錯誤而不是 AlreadyExists；那個檔不會被動。這是讀文件與範例程式推論的，沒有實測。
+- 存檔途中程式被強制結束，可能留下暫存檔（包含第 7 點的 `plume-unsaved-*.md`）；Windows 若剛好在換檔中途，原檔可能留在備份檔名。不會自動清理或還原。
 
 ## 渲染管線規格
 
@@ -205,6 +254,6 @@ interface RecentStore {
 | 情境 | 行為 | UX |
 |------|------|-----|
 | 讀檔失敗（檔案被移走/無權限） | 不載入、不改變現有編輯內容 | 非阻斷提示 + 自動從最近清單移除 |
-| 寫檔失敗（磁碟/權限） | 保留編輯內容。存回分頁自己的路徑時一律標成 dirty（原檔可能已被清空或只寫了一部分），且在 dialog 之前生效；另存到別的路徑時 dirty 維持原狀 | 阻斷 dialog 顯示原因，可重試另存；只有存回分頁自己的路徑且寫檔這一步失敗時，另加一句「原檔可能已損壞，請先另存」 |
+| 寫檔失敗（磁碟/權限） | 保留編輯內容。存回分頁自己的路徑時一律標成 dirty，且在 dialog 之前生效；另存到別的路徑時 dirty 維持原狀。原檔通常不受影響，例外見「Markdown 存檔」第 7 點 | 阻斷 dialog 顯示原因，可重試另存；只有後端回報 `originalDamaged` 時，另加一句「原檔可能已損壞，請先另存」 |
 | 渲染例外 | `try-catch` 包住 `render()`，編輯區不受影響 | 預覽區顯示錯誤帶，下次輸入自動重試 |
 | store 損毀／最近檔案清單載入或寫入失敗 | 損毀時重建空清單；載入或寫入失敗時不中斷開檔、存檔與關閉流程 | 靜默，不打擾使用（清單更新失敗只在 console 留警告） |

@@ -14,6 +14,7 @@ fn main() {
                     "open_themes_dir",
                     "import_theme_file",
                     "copy_builtin_theme_template",
+                    "save_markdown_file",
                 ]),
         ),
     )

@@ -35,6 +35,10 @@ const recentMocks = vi.hoisted(() => ({
 const coreMocks = vi.hoisted(() => ({
   invoke: vi.fn(),
 }));
+// 存檔的 command 另外接出來，其餘 command 照舊走 coreMocks.invoke
+const saveMocks = vi.hoisted(() => ({
+  write: vi.fn(),
+}));
 const storeMocks = vi.hoisted(() => ({
   load: vi.fn(),
 }));
@@ -45,7 +49,10 @@ vi.mock("@tauri-apps/plugin-fs", () => fsMocks);
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => windowMocks,
 }));
-vi.mock("@tauri-apps/api/core", () => coreMocks);
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: { path: string; contents: string }) =>
+    cmd === "save_markdown_file" ? saveMocks.write(args!.path, args!.contents) : coreMocks.invoke(cmd, args),
+}));
 vi.mock("../src/editor", () => editorMocks);
 vi.mock("../src/recent", () => recentMocks);
 
@@ -76,7 +83,7 @@ describe("file", () => {
   it("test_file_save_dirtyDoc_writesAndClearsDirty", async () => {
     dialogMocks.open.mockResolvedValue("/tmp/a.md");
     fsMocks.readTextFile.mockResolvedValue("原始內容");
-    fsMocks.writeTextFile.mockResolvedValue(undefined);
+    saveMocks.write.mockResolvedValue(undefined);
     editorMocks.getContent.mockReturnValue("改過的內容");
 
     const file = await loadFileModule();
@@ -87,7 +94,7 @@ describe("file", () => {
     const ok = await file.saveFile();
 
     expect(ok).toBe(true);
-    expect(fsMocks.writeTextFile).toHaveBeenCalledWith("/tmp/a.md", "改過的內容");
+    expect(saveMocks.write).toHaveBeenCalledWith("/tmp/a.md", "改過的內容");
     expect(file.getActiveTab()).toMatchObject({ path: "/tmp/a.md", dirty: false });
     // 儲存後標題不帶 dirty 標記
     expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md");
@@ -95,7 +102,7 @@ describe("file", () => {
 
   it("test_file_save_noPath_delegatesToSaveAs", async () => {
     dialogMocks.save.mockResolvedValue("/tmp/new.md");
-    fsMocks.writeTextFile.mockResolvedValue(undefined);
+    saveMocks.write.mockResolvedValue(undefined);
     editorMocks.getContent.mockReturnValue("新文件");
 
     const file = await loadFileModule();
@@ -103,8 +110,21 @@ describe("file", () => {
 
     expect(ok).toBe(true);
     expect(dialogMocks.save).toHaveBeenCalledOnce();
-    expect(fsMocks.writeTextFile).toHaveBeenCalledWith("/tmp/new.md", "新文件");
+    expect(saveMocks.write).toHaveBeenCalledWith("/tmp/new.md", "新文件");
     expect(file.getActiveTab()).toMatchObject({ path: "/tmp/new.md", dirty: false });
+  });
+
+  it("test_file_save_loneSurrogate_replacedAndEmojiKept", async () => {
+    dialogMocks.save.mockResolvedValue("/tmp/new.md");
+    saveMocks.write.mockResolvedValue(undefined);
+    editorMocks.getContent.mockReturnValue("好😀\uD83D壞\uDE00");
+
+    const file = await loadFileModule();
+    expect(await file.saveFile()).toBe(true);
+
+    expect(saveMocks.write).toHaveBeenCalledWith("/tmp/new.md", "好😀\uFFFD壞\uFFFD");
+    expect(fsMocks.writeTextFile).not.toHaveBeenCalled(); // 那條路會先清空原檔
+    expect(file.getActiveTab().dirty).toBe(false);
   });
 
   it("test_file_open_readFails_keepsCurrentDoc", async () => {
@@ -280,8 +300,8 @@ describe("closeTab with unsaved changes", () => {
     // clearAllMocks 不清 once 佇列，沒用完的答案會流到下一個測試
     dialogMocks.ask.mockReset();
     dialogMocks.save.mockReset();
-    fsMocks.writeTextFile.mockReset();
-    fsMocks.writeTextFile.mockResolvedValue(undefined);
+    saveMocks.write.mockReset();
+    saveMocks.write.mockResolvedValue(undefined);
     coreMocks.invoke.mockReset();
   });
 
@@ -309,7 +329,7 @@ describe("closeTab with unsaved changes", () => {
     expect(await file.closeTab(tab.id)).toBe(true);
 
     expect(dialogMocks.ask.mock.calls).toEqual([ASK_SAVE]); // 存成功就不再問放棄
-    expect(fsMocks.writeTextFile.mock.calls).toEqual([["/tmp/a.md", "改過的內容"]]);
+    expect(saveMocks.write.mock.calls).toEqual([["/tmp/a.md", "改過的內容"]]);
     expect(file.getTabs().some((x) => x.id === tab.id)).toBe(false);
   });
 
@@ -322,14 +342,14 @@ describe("closeTab with unsaved changes", () => {
 
     expect(await file.closeTab(tab.id)).toBe(true);
 
-    expect(fsMocks.writeTextFile.mock.calls).toEqual([["/tmp/a.md", "改過的內容"]]);
+    expect(saveMocks.write.mock.calls).toEqual([["/tmp/a.md", "改過的內容"]]);
     expect(file.getTabs().map((x) => x.id)).toEqual([foreground]);
   });
 
   it("test_closeTab_dirty_saveFails_keepsTabDirty", async () => {
     const { file, tab } = await openDirtyTab();
     dialogMocks.ask.mockResolvedValueOnce(true);
-    fsMocks.writeTextFile.mockRejectedValue(new Error("disk full"));
+    saveMocks.write.mockRejectedValue(new Error("disk full"));
 
     expect(await file.closeTab(tab.id)).toBe(false);
 
@@ -349,7 +369,7 @@ describe("closeTab with unsaved changes", () => {
     expect(await file.closeTab(id)).toBe(false);
 
     expect(dialogMocks.save).toHaveBeenCalledOnce();
-    expect(fsMocks.writeTextFile).not.toHaveBeenCalled();
+    expect(saveMocks.write).not.toHaveBeenCalled();
     expectTabKept(file, id, null);
   });
 
@@ -360,7 +380,7 @@ describe("closeTab with unsaved changes", () => {
     expect(await file.closeTab(tab.id)).toBe(true);
 
     expect(dialogMocks.ask.mock.calls).toEqual([ASK_SAVE, ASK_DISCARD]);
-    expect(fsMocks.writeTextFile).not.toHaveBeenCalled();
+    expect(saveMocks.write).not.toHaveBeenCalled();
     expect(file.getTabs().some((x) => x.id === tab.id)).toBe(false);
   });
 
@@ -371,7 +391,7 @@ describe("closeTab with unsaved changes", () => {
     expect(await file.closeTab(tab.id)).toBe(false);
 
     expect(dialogMocks.ask.mock.calls).toEqual([ASK_SAVE, ASK_DISCARD]);
-    expect(fsMocks.writeTextFile).not.toHaveBeenCalled();
+    expect(saveMocks.write).not.toHaveBeenCalled();
     expectTabKept(file, tab.id, "/tmp/a.md");
   });
 
@@ -456,7 +476,7 @@ describe("edits and tab changes while saving or closing", () => {
     editorMocks.createEditorState.mockImplementation((text: string) => ({ text }));
     editorMocks.restoreEditorState.mockImplementation((state: { text: string }) => { doc = state; });
     for (const mock of [
-      dialogMocks.ask, dialogMocks.save, dialogMocks.open, dialogMocks.message, fsMocks.readTextFile, fsMocks.writeTextFile,
+      dialogMocks.ask, dialogMocks.save, dialogMocks.open, dialogMocks.message, fsMocks.readTextFile, saveMocks.write,
       coreMocks.invoke, recentMocks.addRecent, windowMocks.setTitle, windowMocks.destroy,
     ]) mock.mockReset();
     fsMocks.readTextFile.mockImplementation(async (path: string) => `${path} 原文`);
@@ -509,13 +529,13 @@ describe("edits and tab changes while saving or closing", () => {
     };
   }
 
-  const written = () => fsMocks.writeTextFile.mock.calls;
+  const written = () => saveMocks.write.mock.calls;
 
   describe("save", () => {
     it("test_save_editedDuringWrite_staysDirty", async () => {
       const { file, tabs: [a] } = await openDirtyTabs("a");
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+      saveMocks.write.mockReturnValueOnce(write.promise);
 
       const saving = file.saveFile();
       await flush();
@@ -547,7 +567,7 @@ describe("edits and tab changes while saving or closing", () => {
     it("test_save_cleanTabEditedDuringWrite_becomesDirty", async () => {
       const { file, tabs: [a] } = await openTabs("a");
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+      saveMocks.write.mockReturnValueOnce(write.promise);
 
       const saving = file.saveFile();
       await flush();
@@ -563,7 +583,7 @@ describe("edits and tab changes while saving or closing", () => {
       const { file, tabs: [a] } = await openDirtyTabs("a");
       dialogMocks.save.mockResolvedValue("/tmp/copy.md");
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+      saveMocks.write.mockReturnValueOnce(write.promise);
 
       const saving = file.saveAs();
       await flush();
@@ -582,7 +602,7 @@ describe("edits and tab changes while saving or closing", () => {
       await file.selectTab(a.id);
       type(file, "a 改過");
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+      saveMocks.write.mockReturnValueOnce(write.promise);
 
       const saving = file.saveFile();
       await flush();
@@ -600,7 +620,7 @@ describe("edits and tab changes while saving or closing", () => {
       await file.selectTab(a.id);
       type(file, "a 改過");
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+      saveMocks.write.mockReturnValueOnce(write.promise);
 
       const saving = file.saveFile();
       await flush();
@@ -646,9 +666,9 @@ describe("edits and tab changes while saving or closing", () => {
     });
   });
 
-  // 檔案外掛先清空原檔再寫，寫失敗時磁碟上的內容可能已經不完整
+  // 後端退回直接寫入時會先清空原檔，寫失敗時磁碟上的內容可能已經不完整
   describe("save failure", () => {
-    const diskFull = () => fsMocks.writeTextFile.mockRejectedValueOnce(new Error("disk full"));
+    const diskFull = () => saveMocks.write.mockRejectedValueOnce(new Error("disk full"));
 
     it("test_saveFails_cleanTabOwnPath_becomesDirtyBeforeMessage", async () => {
       const { file, tabs: [a] } = await openTabs("a");
@@ -725,7 +745,7 @@ describe("edits and tab changes while saving or closing", () => {
       const { file, tabs: [a, b] } = await openTabs("a", "b");
       await file.selectTab(a.id);
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise.then(() => { throw new Error("disk full"); }));
+      saveMocks.write.mockReturnValueOnce(write.promise.then(() => { throw new Error("disk full"); }));
 
       const saving = file.saveFile();
       await file.selectTab(b.id);
@@ -785,13 +805,37 @@ describe("edits and tab changes while saving or closing", () => {
     const shownMessages = () => dialogMocks.message.mock.calls.map(([text]) => text);
     const HINT = "原檔可能已損壞，請先另存。";
 
-    it.each(["saveFile", "saveAs"] as const)("test_%sFails_ownPath_messageWarnsFileMayBeDamaged", async (action) => {
-      const { file } = await openTabs("a");
+    // 後端的 SaveError：原檔有沒有被動到，只有後端知道
+    const backendFails = (originalDamaged: boolean) =>
+      saveMocks.write.mockRejectedValueOnce({ message: "disk full", originalDamaged });
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_originalDamaged_messageWarnsFileMayBeDamaged", async (action) => {
+      const { file, tabs: [a] } = await openTabs("a");
       dialogMocks.save.mockResolvedValue("/tmp/a.md");
-      diskFull();
+      backendFails(true);
 
       expect(await file[action]()).toBe(false);
-      expect(shownMessages()).toEqual([`儲存失敗：Error: disk full\n\n${HINT}`]);
+      expect(shownMessages()).toEqual([`儲存失敗：disk full\n\n${HINT}`]);
+      expect(a.dirty).toBe(true);
+    });
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_originalIntact_marksDirtyWithoutDamageHint", async (action) => {
+      const { file, tabs: [a] } = await openTabs("a");
+      dialogMocks.save.mockResolvedValue("/tmp/a.md");
+      backendFails(false);
+
+      expect(await file[action]()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：disk full"]);
+      expect(a.dirty).toBe(true); // 原檔沒事，但這次的內容沒存進去
+    });
+
+    it("test_saveFails_beforeBackendRuns_messageHasNoDamageHint", async () => {
+      const { file, tabs: [a] } = await openTabs("a");
+      saveMocks.write.mockRejectedValueOnce("invalid args"); // Tauri 自己擋下時給的是字串
+
+      expect(await file.saveFile()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：invalid args"]);
+      expect(a.dirty).toBe(true);
     });
 
     // 原檔沒被動到，或檔案其實已經寫好：叫人另存只會嚇到人
@@ -860,7 +904,7 @@ describe("edits and tab changes while saving or closing", () => {
     it("test_closeTab_editedDuringWrite_keepsTabAndAsksAgain", async () => {
       const { file, tabs: [a] } = await openDirtyTabs("a");
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+      saveMocks.write.mockReturnValueOnce(write.promise);
 
       const closing = file.closeTab(a.id);
       await answer(0, true);
@@ -992,7 +1036,7 @@ describe("edits and tab changes while saving or closing", () => {
       const { file, tabs: [a] } = await openDirtyTabs("a", "b");
       const close = await windowCloser(file);
       const write = defer();
-      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+      saveMocks.write.mockReturnValueOnce(write.promise);
 
       const { done } = await close();
       await answer(0, true);
