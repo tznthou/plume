@@ -3917,23 +3917,48 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn save_command_over_ipc_does_not_block_the_caller() {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
         use std::sync::mpsc::channel;
-        use std::time::Duration;
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+        const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+
         let (base, note) = dir_with_note("save_command_over_ipc_does_not_block_the_caller");
         let app = app_with_fs_scope();
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default());
         let window = window.build().unwrap();
-        let request = |path: &Path| tauri::webview::InvokeRequest {
-            cmd: "save_markdown_file".into(),
-            callback: tauri::ipc::CallbackFn(0),
-            error: tauri::ipc::CallbackFn(1),
-            url: "tauri://localhost".parse().unwrap(),
-            body: serde_json::json!({ "path": path, "contents": NEW_NOTE }).into(),
-            headers: Default::default(),
-            invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        // 在另一條執行緒送出，回傳兩個通知：呼叫端返回了、指令回應了。每一步都用 LIMIT 等，
+        // 不用 join 或 get_ipc_response：它們沒有時限，出錯時整個 CI job 會一直等。
+        let invoke = |path: &Path| {
+            let request = tauri::webview::InvokeRequest {
+                cmd: "save_markdown_file".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: serde_json::json!({ "path": path, "contents": NEW_NOTE }).into(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            };
+            let (returned, wait_returned) = channel();
+            let (responded, wait_response) = channel();
+            let window = window.clone();
+            std::thread::spawn(move || {
+                let webview: &tauri::Webview<_> = window.as_ref();
+                let respond = move |_: _, _: _, response: _, _: _, _: _| {
+                    let _ = responded.send(match response {
+                        tauri::ipc::InvokeResponse::Ok(_) => Ok(()),
+                        tauri::ipc::InvokeResponse::Err(e) => Err(e.0),
+                    });
+                };
+                webview.clone().on_message(request, Box::new(respond));
+                let _ = returned.send(());
+            });
+            (wait_returned, wait_response)
         };
 
-        let err = tauri::test::get_ipc_response(&window, request(&note)).expect_err("未授權應拒絕");
+        let (_, response) = invoke(&note);
+        let response = response.recv_timeout(LIMIT);
+        let err = response.expect("第一步（未授權）：指令沒有回應").expect_err("未授權應拒絕");
         assert_eq!(err["originalDamaged"], false, "{err}");
         assert!(err["message"].as_str().unwrap().contains("forbidden path"), "{err}");
 
@@ -3941,21 +3966,28 @@ mod tests {
         let pipe = base.join("pipe.md");
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
         app.fs_scope().allow_file(&pipe).unwrap();
-        let (returned, wait_returned) = channel();
-        let (saved, wait_saved) = channel();
-        let request = request(&pipe);
-        let caller = std::thread::spawn(move || {
-            let webview: &tauri::Webview<_> = window.as_ref();
-            let respond = move |_: _, _: _, _: _, _: _, _: _| saved.send(()).unwrap();
-            webview.clone().on_message(request, Box::new(respond));
-            returned.send(()).unwrap();
-        });
-        let returned = wait_returned.recv_timeout(Duration::from_secs(5));
-        let content = read(&pipe); // 開始讀，卡住的寫入才會結束
-        caller.join().unwrap();
-        wait_saved.recv_timeout(Duration::from_secs(5)).expect("存檔沒有回應");
-        assert!(returned.is_ok(), "存檔占住了呼叫它的執行緒");
-        assert_eq!(content, NEW_NOTE);
+        let (returned, response) = invoke(&pipe);
+        if let Err(e) = returned.recv_timeout(LIMIT) {
+            panic!("第二步：存檔占住了呼叫它的執行緒: {e}，指令回應: {:?}", response.try_recv());
+        }
+        if let Ok(early) = response.try_recv() {
+            panic!("第二步：還沒有人讀，指令就結束了: {early:?}");
+        }
+
+        // 開了讀取端，卡住的寫入才會結束。不能用會等待的開法：macOS 偶爾會漏掉「寫入端已關閉」
+        // 的通知，讀取端就永遠等下去（實測約數萬次一次，跟我們的程式無關）。
+        let mut reader = std::fs::OpenOptions::new();
+        let mut reader = reader.read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
+        let response = response.recv_timeout(LIMIT);
+        let mut content = Vec::new();
+        let read = reader.read_to_end(&mut content);
+        let content = String::from_utf8_lossy(&content);
+        match response {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => panic!("第三步：存檔失敗: {e}，已讀到 {content:?}（{read:?}）"),
+            Err(e) => panic!("第三步：指令沒有回應: {e}，已讀到 {content:?}（{read:?}）"),
+        }
+        assert_eq!(content, NEW_NOTE, "第三步：內容不對（{read:?}）");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
