@@ -953,6 +953,8 @@ struct SaveSteps<'a> {
     write: &'a dyn Fn(&mut std::fs::File, &[u8]) -> io::Result<()>,
     // 依序嘗試，前一個回「不支援」才換下一個。
     sync: &'a [SyncAttempt<'a>],
+    // 改變檔案長度。撐大時，FAT、exFAT 會當場配置空間，不夠就回錯。
+    resize: &'a dyn Fn(&std::fs::File, u64) -> io::Result<()>,
     swap: &'a dyn Fn(&Staged, &Path) -> Result<(), SwapFailure>,
     // 把檔案移到一個空著的名字。名字已經有檔就失敗，不覆蓋。
     place: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
@@ -968,6 +970,7 @@ const SAVE_STEPS: SaveSteps<'static> = SaveSteps {
         #[cfg(target_os = "macos")]
         &native::plain_fsync,
     ],
+    resize: &std::fs::File::set_len,
     swap: &native::swap,
     place: &native::place,
     report_leftover: &|path, e| {
@@ -993,7 +996,7 @@ struct SwapFailure {
 enum ReplaceError {
     // 系統不准在這裡換檔，或這種磁碟不支援。原檔還沒被動過，可以改用直接寫入。
     Refused,
-    // 原檔的延伸屬性壞了，系統自己也換不了檔（見 BrokenAttributes）。原檔還沒被動過。
+    // 列不出原檔的延伸屬性，系統自己也換不了檔（見 BrokenAttributes）。原檔還沒被動過。
     Broken,
     // 其他失敗，例如空間不足。這時直接寫入會先清空原檔再失敗，不能退回。
     Failed(io::Error),
@@ -1014,15 +1017,16 @@ impl ReplaceError {
     }
 }
 
-// FAT、exFAT 把延伸屬性存在旁邊的 `._檔名`。那個檔壞掉時，連有哪些屬性都列不出來，
-// replaceItemAtURL 也一律失敗（實測都是 ENOATTR），但檔案內容照樣寫得進去。
+// FAT、exFAT 把延伸屬性存在旁邊的 `._檔名`。那個檔壞掉，或是有屬性的名稱含非 ASCII 字元
+// （檔本身正常，是系統讀不回自己寫的名稱），都會連有哪些屬性都列不出來，replaceItemAtURL 也一律
+// 失敗（實測都是 ENOATTR），但檔案內容照樣寫得進去。
 #[derive(Debug)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct BrokenAttributes;
 
 impl std::fmt::Display for BrokenAttributes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the extended attributes of the original file are damaged")
+        f.write_str("the extended attributes of the original file cannot be listed")
     }
 }
 
@@ -1046,7 +1050,7 @@ fn is_unsupported(e: &io::Error) -> bool {
 #[derive(Debug)]
 struct SaveFailure {
     error: io::Error,
-    // 只有直接寫入已經清空原檔之後才失敗時是 true。
+    // 直接寫入已經動過原檔、又不能確定它完好時是 true。
     original_damaged: bool,
 }
 
@@ -1217,8 +1221,7 @@ fn overwrite_file(target: &Path, bytes: &[u8], steps: &SaveSteps) -> Result<(), 
         .map_err(|error| SaveFailure { error, original_damaged: true })
 }
 
-// 不能換檔，但先在旁邊寫好一份完整的新內容，才去清空原檔：磁碟快滿時會停在第一步，原檔不動；
-// 直接寫入到一半失敗時，使用者手上還有那一份。
+// 不能換檔，但先在旁邊寫好一份完整的新內容，才去動原檔：直接寫入到一半失敗時，使用者手上還有那一份。
 //
 // 那份放在原檔旁邊、檔名看得見，不放系統的暫存資料夾：那裡是隱藏的，使用者找不到；事後再搬出來
 // 也不行，FAT、exFAT 上只能用複製的，磁碟滿的時候正好會失敗。
@@ -1230,12 +1233,7 @@ fn overwrite_with_copy(
     let copy = target.with_file_name(unsaved_copy_name());
     fill_new(native::create_private(&copy)?, &copy, bytes, steps)?;
 
-    // 確定原檔也寫到磁碟上了，才能刪掉那一份。
-    let write_and_sync = |file: &mut std::fs::File, bytes: &[u8]| {
-        (steps.write)(file, bytes).and_then(|()| sync_to_disk(file, steps.sync))
-    };
-    let result = overwrite_file(target, bytes, &SaveSteps { write: &write_and_sync, ..*steps });
-    match result {
+    match overwrite_in_place(target, bytes, steps) {
         Err(SaveFailure { error, original_damaged: true }) => {
             let message = format!("{error}; the complete new content is at {}", copy.display());
             Err(SaveFailure {
@@ -1250,6 +1248,31 @@ fn overwrite_with_copy(
             result
         }
     }
+}
+
+// 不先清空：新內容比較長時先把原檔撐大，確定放得下才開始改。放不下就縮回去，原本的內容還沒被碰過。
+// 回報 original_damaged: false 時，原檔一定跟存檔前一樣，呼叫端會因此刪掉旁邊那份。
+fn overwrite_in_place(target: &Path, bytes: &[u8], steps: &SaveSteps) -> Result<(), SaveFailure> {
+    let mut file = std::fs::OpenOptions::new().write(true).open(target)?;
+    let (old_len, new_len) = (file.metadata()?.len(), bytes.len() as u64);
+
+    if new_len > old_len {
+        if let Err(error) = (steps.resize)(&file, new_len) {
+            let restored = (steps.resize)(&file, old_len).is_ok()
+                && file.metadata().is_ok_and(|meta| meta.len() == old_len);
+            // 空間不足以外的錯誤（例如 I/O）不能保證原本的內容還讀得出來。
+            let no_space = matches!(
+                error.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            );
+            return Err(SaveFailure { error, original_damaged: !(no_space && restored) });
+        }
+    }
+    // 確定原檔也寫到磁碟上了，才算成功。
+    (steps.write)(&mut file, bytes)
+        .and_then(|()| (steps.resize)(&file, new_len))
+        .and_then(|()| sync_to_disk(&file, steps.sync))
+        .map_err(|error| SaveFailure { error, original_damaged: true })
 }
 
 // 不含原檔名：原檔名已接近長度上限時，加上去就建不出來。
@@ -1559,30 +1582,35 @@ mod native {
     // 系統換檔會丟掉一部分延伸屬性（實測：資源分支、FinderInfo、TextEncoding、quarantine，
     // 以及名稱帶 #C、#N 旗標的）。先放到暫存檔上，換檔後就全部都在；而且出錯時原檔還沒被動過。
     pub fn carry_attributes(from: &Path, file: &File) -> io::Result<()> {
-        carry_with(from, file, set_attribute)
+        carry_with(from, file, list_names, set_attribute)
     }
 
     pub fn carry_with(
         from: &Path,
         file: &File,
-        set: impl Fn(&File, &CStr, &[u8]) -> io::Result<()>,
+        list: impl Fn(&CStr) -> io::Result<Vec<u8>>,
+        set: impl Fn(&File, &CStr, &[u8]) -> io::Result<bool>,
     ) -> io::Result<()> {
         let path = c_path(from)?;
-        // SAFETY：path 以 NUL 結尾；緩衝區與長度由 read_all 配對。
-        let names = read_all(|buffer, size| unsafe {
-            libc::listxattr(path.as_ptr(), buffer.cast(), size, libc::XATTR_NOFOLLOW)
-        });
-        let names = list_result(names)?;
+        let names = list_result(list(&path))?;
         for name in names.split_inclusive(|&byte| byte == 0) {
             let name = CStr::from_bytes_with_nul(name).map_err(io::Error::other)?;
-            // SAFETY：同上，name 也以 NUL 結尾。
+            // SAFETY：path、name 以 NUL 結尾；緩衝區與長度由 read_all 配對。
             let value = read_all(|buffer, size| unsafe {
                 libc::getxattr(path.as_ptr(), name.as_ptr(), buffer, size, 0, libc::XATTR_NOFOLLOW)
             })?;
-            set(file, name, &value)?;
-            ensure_stored(file, name, value.len())?;
+            if set(file, name, &value)? {
+                ensure_stored(file, name, value.len())?;
+            }
         }
         Ok(())
+    }
+
+    pub fn list_names(path: &CStr) -> io::Result<Vec<u8>> {
+        // SAFETY：path 以 NUL 結尾；緩衝區與長度由 read_all 配對。
+        read_all(|buffer, size| unsafe {
+            libc::listxattr(path.as_ptr(), buffer.cast(), size, libc::XATTR_NOFOLLOW)
+        })
     }
 
     pub fn list_result(names: io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
@@ -1642,7 +1670,8 @@ mod native {
         }
     }
 
-    pub fn set_attribute(file: &File, name: &CStr, value: &[u8]) -> io::Result<()> {
+    // 回傳 false：系統不准設這個屬性，已經略過，不必再核對有沒有存進去。
+    pub fn set_attribute(file: &File, name: &CStr, value: &[u8]) -> io::Result<bool> {
         // SAFETY：name 以 NUL 結尾，value 的指標與長度來自同一個 slice，fd 在呼叫期間開著。
         let result = check(unsafe {
             let value = (value.as_ptr().cast(), value.len());
@@ -1654,7 +1683,7 @@ mod native {
                 && name.to_bytes().starts_with(b"com.apple.") =>
             {
                 eprintln!("save_markdown_file: {name:?} is managed by the system: {e}");
-                Ok(())
+                Ok(false)
             }
             // 放不進暫存檔就不能換檔，但直接寫入不會動到它。
             Err(e) if matches!(
@@ -1664,7 +1693,7 @@ mod native {
             {
                 Err(io::Error::new(io::ErrorKind::Unsupported, e))
             }
-            result => result,
+            result => result.map(|()| true),
         }
     }
 
@@ -2906,7 +2935,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // 前端靠這個布林值決定要不要說「原檔可能已損壞」：只有直接寫入清空原檔之後才失敗時是 true。
+    // 前端靠這個布林值決定要不要說「原檔可能已損壞」：只有直接寫入動過原檔、又不能確定它完好時是 true。
     #[test]
     fn save_reports_damage_only_after_original_was_emptied() {
         let (base, note) = dir_with_note("save_reports_damage_only_after_original_was_emptied");
@@ -3154,49 +3183,67 @@ mod tests {
         Err(io::Error::other(BrokenAttributes))
     }
 
-    // 延伸屬性壞掉的檔換不了：先在旁邊寫好完整的一份並 sync，才能動原檔；原檔也 sync 了才刪那份。
+    // 比新內容短、等長、比較長，還有空的。
+    #[cfg(unix)]
+    const OLD_CONTENTS: [&str; 4] = ["", "# 舊\n", "# 舊內容\n", OLD_NOTE];
+
+    // 列不出延伸屬性的檔換不了：先在旁邊寫好完整的一份並 sync，才能動原檔；確定放得下才開始改原檔，
+    // 原檔也 sync 了才刪那份。
     #[cfg(unix)]
     #[test]
     fn save_writes_a_full_copy_before_touching_a_file_it_cannot_swap() {
         let (base, note) = dir_with_note("save_writes_a_full_copy_before_touching_a_file");
         let events = std::cell::RefCell::new(Vec::new());
-        let copy_content = || {
+        let record = |step: &'static str| {
             let names = list_file_names(&base);
             assert!(names.len() <= 2, "多出別的檔: {names:?}");
-            names.iter().find(|name| *name != "note.md").map(|name| read(&base.join(name)))
+            let copy = names.iter().find(|name| *name != "note.md");
+            events.borrow_mut().push((step, read(&note), copy.map(|name| read(&base.join(name)))));
         };
         let write = |file: &mut std::fs::File, bytes: &[u8]| {
-            events.borrow_mut().push(("write", read(&note), copy_content()));
+            record("write");
             file.write_all(bytes)
         };
         let sync = |_: &std::fs::File| {
-            events.borrow_mut().push(("sync", read(&note), copy_content()));
+            record("sync");
             Err(io::ErrorKind::Unsupported.into()) // 不支援 sync 的磁碟也要存得了
+        };
+        let resize = |file: &std::fs::File, len: u64| {
+            record("resize");
+            file.set_len(len)
         };
         let swap = |_: &Staged, _: &Path| panic!("不該換檔");
         let steps = SaveSteps {
             prepare: &broken_attributes,
             write: &write,
             sync: &[&sync],
+            resize: &resize,
             swap: &swap,
             ..STEPS
         };
 
-        save(&note, &steps).expect("應存得了");
+        assert_eq!(OLD_CONTENTS[2].len(), NEW_NOTE.len(), "前提不成立：要有一個等長的");
+        for old in OLD_CONTENTS {
+            std::fs::write(&note, old).unwrap();
+            save(&note, &steps).expect("應存得了");
 
-        let (old, new) = (OLD_NOTE.to_string(), NEW_NOTE.to_string());
-        let empty = String::new;
-        assert_eq!(
-            events.take(),
-            [
-                ("write", old.clone(), Some(empty())),
-                ("sync", old, Some(new.clone())),
-                ("write", empty(), Some(new.clone())),
-                ("sync", new.clone(), Some(new)),
-            ]
-        );
-        assert_eq!(read(&note), NEW_NOTE);
-        assert_eq!(list_file_names(&base), ["note.md"], "存好了還留著那份");
+            let (old, new) = (old.to_string(), NEW_NOTE.to_string());
+            let copy = || Some(new.clone());
+            let mut expected =
+                vec![("write", old.clone(), Some(String::new())), ("sync", old.clone(), copy())];
+            let mut before_write = old.clone();
+            if old.len() < new.len() {
+                expected.push(("resize", old.clone(), copy()));
+                before_write.push_str(&"\0".repeat(new.len() - old.len()));
+            }
+            let written = new.clone() + old.get(new.len()..).unwrap_or("");
+            expected.push(("write", before_write, copy()));
+            expected.push(("resize", written, copy()));
+            expected.push(("sync", new.clone(), copy()));
+            assert_eq!(events.take(), expected, "{old:?}");
+            assert_eq!(read(&note), NEW_NOTE);
+            assert_eq!(list_file_names(&base), ["note.md"], "存好了還留著那份");
+        }
 
         // 其他改走直接寫入的情況不變：不多寫一份，也不 sync。
         std::fs::write(&note, OLD_NOTE).unwrap();
@@ -3208,59 +3255,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    // 失敗之後，要嘛原檔跟存檔前一模一樣、沒有殘檔，要嘛說原檔可能損壞，並留著完整的那份、說出位置。
     #[cfg(unix)]
     #[test]
     fn save_failure_without_swapping_never_loses_both_contents() {
         use std::os::unix::fs::PermissionsExt;
         let (base, note) = dir_with_note("save_failure_without_swapping_never_loses_both");
-        let kinds = [io::ErrorKind::StorageFull, io::ErrorKind::Other, io::ErrorKind::PermissionDenied];
-        for kind in kinds {
-            // 第 n 次寫入或 sync 失敗：第 1 次是旁邊那份，第 2 次是原檔。
-            for (step, nth) in [("write", 1), ("sync", 1), ("write", 2), ("sync", 2)] {
-                let case = format!("{kind:?}: 第 {nth} 次 {step}");
-                std::fs::write(&note, OLD_NOTE).unwrap();
-                let (writes, syncs) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let check = |case: &str, old: &str, kind, damaged: bool, steps: &SaveSteps| {
+            std::fs::write(&note, old).unwrap();
+            let failure = save(&note, steps).expect_err(case);
+            assert_eq!(failure.error.kind(), kind, "{case}");
+            assert_eq!(failure.original_damaged, damaged, "{case}");
+            let names = list_file_names(&base);
+            if !damaged {
+                assert_eq!(read(&note), old, "{case}: 說原檔沒事，其實變了");
+                assert_eq!(names, ["note.md"], "{case}: 留下殘檔");
+                return;
+            }
+            let copy = names.iter().find(|name| *name != "note.md").expect(case);
+            assert!(!copy.starts_with('.'), "{case}: 使用者在 Finder 看不到 {copy}");
+            let copy = base.join(copy);
+            assert_eq!(read(&copy), NEW_NOTE, "{case}: 留下的那份不完整");
+            let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{case}: 別人也讀得到留下的那份");
+            let message = failure.error.to_string();
+            assert!(message.contains(&copy.display().to_string()), "{case}: 沒說在哪: {message}");
+            std::fs::remove_file(&copy).unwrap();
+        };
+
+        let kinds = [
+            io::ErrorKind::StorageFull,
+            io::ErrorKind::QuotaExceeded,
+            io::ErrorKind::Other,
+            io::ErrorKind::PermissionDenied,
+        ];
+        for (kind, old) in kinds.into_iter().flat_map(|kind| OLD_CONTENTS.map(|old| (kind, old))) {
+            let grows = old.len() < NEW_NOTE.len();
+            // 第 n 次失敗：寫入與 sync 的第 1 次是旁邊那份，第 2 次是原檔；
+            // 改長度的第 1 次在需要撐大時是撐大，寫完之後還有一次。
+            let last_resize = if grows { 2 } else { 1 };
+            for (step, nth, damaged) in [
+                ("write", 1, false),
+                ("sync", 1, false),
+                ("write", 2, true),
+                ("resize", last_resize, true),
+                ("sync", 2, true),
+            ] {
+                let case = format!("{kind:?}，原檔 {} bytes: 第 {nth} 次 {step}", old.len());
+                let (writes, syncs, resizes) =
+                    (std::cell::Cell::new(0), std::cell::Cell::new(0), std::cell::Cell::new(0));
+                let fails = |name: &str, count: &std::cell::Cell<i32>| {
+                    count.set(count.get() + 1);
+                    step == name && count.get() == nth
+                };
                 let write = |file: &mut std::fs::File, bytes: &[u8]| {
-                    writes.set(writes.get() + 1);
-                    if step == "write" && writes.get() == nth {
+                    if fails("write", &writes) {
                         return failing_write(kind)(file, bytes);
                     }
                     file.write_all(bytes)
                 };
-                let sync = |_: &std::fs::File| {
-                    syncs.set(syncs.get() + 1);
-                    if step == "sync" && syncs.get() == nth { Err(kind.into()) } else { Ok(()) }
+                let sync =
+                    |_: &std::fs::File| if fails("sync", &syncs) { Err(kind.into()) } else { Ok(()) };
+                let resize = |file: &std::fs::File, len: u64| {
+                    if fails("resize", &resizes) { Err(kind.into()) } else { file.set_len(len) }
                 };
                 let steps = SaveSteps {
                     prepare: &broken_attributes,
                     write: &write,
                     sync: &[&sync],
+                    resize: &resize,
                     ..STEPS
                 };
+                check(&case, old, kind, damaged, &steps);
+            }
+            if !grows {
+                continue;
+            }
 
-                let failure = save(&note, &steps).expect_err(&case);
-                assert_eq!(failure.error.kind(), kind, "{case}");
-                let names = list_file_names(&base);
-                if nth == 1 {
-                    assert!(!failure.original_damaged, "{case}");
-                    assert_eq!(read(&note), OLD_NOTE, "{case}: 還沒寫好那份就動了原檔");
-                    assert_eq!(names, ["note.md"], "{case}: 留下殘檔");
-                    continue;
-                }
-                assert!(failure.original_damaged, "{case}: 原檔已清空卻沒說");
-                let copy = names.iter().find(|name| *name != "note.md").expect(&case);
-                assert!(!copy.starts_with('.'), "{case}: 使用者在 Finder 看不到 {copy}");
-                let copy = base.join(copy);
-                assert_eq!(read(&copy), NEW_NOTE, "{case}: 留下的那份不完整");
-                let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
-                assert_eq!(mode & 0o077, 0, "{case}: 別人也讀得到留下的那份");
-                let message = failure.error.to_string();
-                assert!(message.contains(&copy.display().to_string()), "{case}: 沒說在哪: {message}");
-                std::fs::remove_file(&copy).unwrap();
+            // 撐大到一半失敗。只有空間不足、而且真的縮回原長度，才能說原檔沒事。
+            let no_space =
+                matches!(kind, io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded);
+            for (restore, restored) in [
+                ("縮得回去", true),
+                ("縮回時出錯", false),
+                ("長度對但縮回時出錯", false),
+                ("沒真的縮回", false),
+            ] {
+                let case = format!("{kind:?}，原檔 {} bytes: 撐大失敗，{restore}", old.len());
+                let first = std::cell::Cell::new(true);
+                let resize = |file: &std::fs::File, len: u64| {
+                    if first.replace(false) {
+                        file.set_len(len - 1)?;
+                        return Err(kind.into());
+                    }
+                    match restore {
+                        "縮得回去" => file.set_len(len),
+                        "縮回時出錯" => Err(io::ErrorKind::Other.into()),
+                        "長度對但縮回時出錯" => {
+                            file.set_len(len).and(Err(io::ErrorKind::Other.into()))
+                        }
+                        _ => Ok(()),
+                    }
+                };
+                let steps = SaveSteps { prepare: &broken_attributes, resize: &resize, ..STEPS };
+                check(&case, old, kind, !(no_space && restored), &steps);
             }
         }
 
-        // 那份寫好之後原檔剛好變唯讀：開不了，沒有東西被清空，也就不必留下那份。
+        // 那份寫好之後原檔剛好變唯讀：開不了，原檔沒被動過，也就不必留下那份。
         std::fs::write(&note, OLD_NOTE).unwrap();
         let writable = std::fs::metadata(&note).unwrap().permissions();
         let lock = |_: &std::fs::File| {
@@ -3269,11 +3371,8 @@ mod tests {
             std::fs::set_permissions(&note, readonly)
         };
         let steps = SaveSteps { prepare: &broken_attributes, sync: &[&lock], ..STEPS };
-        let failure = save(&note, &steps).expect_err("應回 Err");
+        check("變唯讀", OLD_NOTE, io::ErrorKind::PermissionDenied, false, &steps);
         std::fs::set_permissions(&note, writable.clone()).unwrap();
-        assert!(!failure.original_damaged);
-        assert_eq!(read(&note), OLD_NOTE);
-        assert_eq!(list_file_names(&base), ["note.md"], "留下殘檔");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -4002,11 +4101,11 @@ mod tests {
         let fork = "com.apple.ResourceFork";
         let finder_info = format!("{:0<64}", "5445585474747874");
         let copy = std::fs::File::create(base.join("copy")).unwrap();
+        let skip = |_: &std::fs::File, _: &std::ffi::CStr, _: &[u8]| Ok(true);
         for name in [fork, "com.apple.FinderInfo", "com.apple.TextEncoding", TAGS, "plume.test"] {
             let hex = if name.ends_with("FinderInfo") { &finder_info } else { "414243" };
             run("/usr/bin/xattr", &["-wx", name, hex], &note);
-            let skip = |_: &std::fs::File, _: &std::ffi::CStr, _: &[u8]| Ok(());
-            let error = native::carry_with(&note, &copy, skip).expect_err(name);
+            let error = native::carry_with(&note, &copy, native::list_names, skip).expect_err(name);
             assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{name}");
             assert!(matches!(ReplaceError::classify(error), ReplaceError::Failed(_)));
             run("/usr/bin/xattr", &["-d", name], &note);
@@ -4016,14 +4115,14 @@ mod tests {
         let partly = |file: &std::fs::File, name: &std::ffi::CStr, value: &[u8]| {
             native::set_attribute(file, name, &value[..value.len() / 2])
         };
-        let error = native::carry_with(&note, &copy, partly).expect_err("只存了一半");
+        let error = native::carry_with(&note, &copy, native::list_names, partly).expect_err("只存了一半");
         assert_eq!(error.kind(), io::ErrorKind::StorageFull);
 
         // 設的時候就說失敗的，錯誤要原樣傳出來。
         let fails = |_: &std::fs::File, _: &std::ffi::CStr, _: &[u8]| {
             Err(io::Error::from_raw_os_error(5))
         };
-        let error = native::carry_with(&note, &copy, fails).expect_err("錯誤被吞掉");
+        let error = native::carry_with(&note, &copy, native::list_names, fails).expect_err("錯誤被吞掉");
         assert_eq!(error.raw_os_error(), Some(5));
         run("/usr/bin/xattr", &["-d", "plume.test"], &note);
 
@@ -4034,19 +4133,40 @@ mod tests {
             if name.to_bytes().ends_with(b"quarantine") {
                 native::set_attribute(file, name, b"0001;;;")?;
             }
-            Ok(())
+            Ok(true)
         };
-        native::carry_with(&note, &copy, rewritten).expect("系統改寫或略過的屬性擋下了存檔");
+        native::carry_with(&note, &copy, native::list_names, rewritten).expect("系統改寫或略過的屬性擋下了存檔");
+
+        // 系統不准設而略過的，不能說成空間不足。
+        run("/usr/bin/xattr", &["-w", TAGS, "x"], &note);
+        let not_allowed = |_: &std::fs::File, _: &std::ffi::CStr, _: &[u8]| Ok(false);
+        native::carry_with(&note, &copy, native::list_names, not_allowed)
+            .expect("系統不准設的屬性擋下了存檔");
+
+        // 核對時出了別的錯（這裡是「檔」根本不是檔），也不能說成空間不足。
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let not_a_file = std::fs::File::from(std::os::fd::OwnedFd::from(socket));
+        let error =
+            native::carry_with(&note, &not_a_file, native::list_names, skip).expect_err("沒有核對");
+        assert_ne!(error.kind(), io::ErrorKind::StorageFull, "{error}");
+        assert!(error.raw_os_error().is_some(), "原本的錯誤不見了: {error}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // 只有「列不出屬性」算壞掉；沒有屬性機制的磁碟、I/O 錯誤各走各的。
+    // 只有「列不出屬性」走這條路；沒有屬性機制的磁碟、I/O 錯誤各走各的。
     #[cfg(target_os = "macos")]
     #[test]
     fn only_unlistable_attributes_count_as_broken() {
         let list = |code| native::list_result(Err(io::Error::from_raw_os_error(code)));
         let broken = list(93).expect_err("列不出屬性卻當成沒有");
         assert!(matches!(ReplaceError::classify(broken), ReplaceError::Broken));
+        let (base, note) = dir_with_note("only_unlistable_attributes_count_as_broken");
+        let copy = std::fs::File::create(base.join("copy")).unwrap();
+        let unlistable = |_: &std::ffi::CStr| Err(io::Error::from_raw_os_error(93));
+        let error = native::carry_with(&note, &copy, unlistable, native::set_attribute)
+            .expect_err("列不出屬性卻繼續換檔");
+        assert!(matches!(ReplaceError::classify(error), ReplaceError::Broken));
+        let _ = std::fs::remove_dir_all(&base);
         assert_eq!(list(45).unwrap(), b"");
         assert!(matches!(ReplaceError::classify(list(5).unwrap_err()), ReplaceError::Failed(_)));
         assert!(matches!(ReplaceError::classify(list(13).unwrap_err()), ReplaceError::Refused));
@@ -4061,7 +4181,9 @@ mod tests {
     fn only_system_managed_attributes_may_be_left_behind() {
         let (base, note) = dir_with_note("only_system_managed_attributes_may_be_left_behind");
         let file = std::fs::File::options().write(true).open(&note).unwrap();
-        native::set_attribute(&file, c"com.apple.root.installed", b"x").expect("不該算失敗");
+        let stored = native::set_attribute(&file, c"com.apple.root.installed", b"x");
+        assert!(!stored.expect("不該算失敗"), "略過了卻說有設");
+        assert!(native::set_attribute(&file, c"plume.test", b"x").unwrap(), "設了卻說略過");
         let listed = run("/usr/bin/xattr", &[], &note);
         assert!(!listed.contains("root.installed"), "前提不成立：系統讓一般程式設了它");
 
