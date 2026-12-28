@@ -105,7 +105,7 @@ flowchart LR
     Commands -- "fs scope 授權" --> Plugins
 ```
 
-**設計原則**：讀寫雙主——開檔進全幅閱讀（閱），動筆切沉浸寫作（撰），讀寫對等而非主從，要邊寫邊對照就用分欄（參）；專注、打字機、即時預覽在寫作態一個不少。多分頁讓你同時開著幾份文件來回切，每個分頁有自己的 undo/redo 和游標，切走再切回不丟東西。Markdown 渲染管線完整留在前端（同步、零 IPC、零 race condition），mermaid 與 KaTeX 是懶載入的後處理；圍繞這條主幹的是體驗層（主題、字型、專注/打字機、多語系、選單、目錄、冊），不改變資料流，只調整呈現。延伸機制走最輕的路——放一個 CSS 檔就是新主題，放一個 JSON 就是新語言，不需要 plugin API 或市集。Rust 端負責檔案 I/O、對話框、系統整合，以及十一個自訂 command——檔案操作兩個（`grant_scope` 外部路徑授權、`get_opened_urls` 冷啟動路徑）、冊三個（`pick_codex_root` 資料夾授權、`list_codex_files` 唯讀列舉、`delete_codex_folder` 白名單移除）、i18n 兩個（`load_locales` 語言包載入、`open_locales_dir` 開啟語言包資料夾）、主題四個（`load_custom_themes` 載入自訂主題含 CSS 淨化、`open_themes_dir` 開啟主題資料夾、`import_theme_file` 匯入主題檔、`copy_builtin_theme_template` 複製內建範本）。
+**設計原則**：讀寫雙主——開檔進全幅閱讀（閱），動筆切沉浸寫作（撰），讀寫對等而非主從，要邊寫邊對照就用分欄（參）；專注、打字機、即時預覽在寫作態一個不少。多分頁讓你同時開著幾份文件來回切，每個分頁有自己的 undo/redo 和游標，切走再切回不丟東西。Markdown 渲染管線完整留在前端（同步、零 IPC、零 race condition），mermaid 與 KaTeX 是懶載入的後處理；圍繞這條主幹的是體驗層（主題、字型、專注/打字機、多語系、選單、目錄、冊），不改變資料流，只調整呈現。延伸機制走最輕的路——放一個 CSS 檔就是新主題，放一個 JSON 就是新語言，不需要 plugin API 或市集。Rust 端負責檔案 I/O、對話框、系統整合，以及十二個自訂 command——檔案操作三個（`grant_scope` 外部路徑授權、`get_opened_urls` 冷啟動路徑、`save_markdown_file` 存檔）、冊三個（`pick_codex_root` 資料夾授權、`list_codex_files` 唯讀列舉、`delete_codex_folder` 白名單移除）、i18n 兩個（`load_locales` 語言包載入、`open_locales_dir` 開啟語言包資料夾）、主題四個（`load_custom_themes` 載入自訂主題含 CSS 淨化、`open_themes_dir` 開啟主題資料夾、`import_theme_file` 匯入主題檔、`copy_builtin_theme_template` 複製內建範本）。
 
 ## 技術棧
 

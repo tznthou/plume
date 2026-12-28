@@ -28,8 +28,22 @@ tauri-plugin-persisted-scope = { version = "2", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-[dev-dependencies]
-# 只給測試用：test feature 提供 MockRuntime，權限測試才拿得到真正的 fs scope。
+# 存檔時請系統換檔用。都是 tauri 已經帶進來的套件，版本跟著 Cargo.lock。
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSDictionary", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+] }
+
+# test feature 提供 MockRuntime，權限測試才拿得到真正的 fs scope。只給非 Windows：
+# 連進它的 Windows 測試執行檔會載入失敗（tauri issue #13419）。
+[target.'cfg(not(windows))'.dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 
 [profile.release]

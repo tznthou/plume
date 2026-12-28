@@ -803,13 +803,37 @@ describe("edits and tab changes while saving or closing", () => {
     const shownMessages = () => dialogMocks.message.mock.calls.map(([text]) => text);
     const HINT = "原檔可能已損壞，請先另存。";
 
-    it.each(["saveFile", "saveAs"] as const)("test_%sFails_ownPath_messageWarnsFileMayBeDamaged", async (action) => {
-      const { file } = await openTabs("a");
+    // 後端的 SaveError：原檔有沒有被動到，只有後端知道
+    const backendFails = (originalDamaged: boolean) =>
+      saveMocks.write.mockRejectedValueOnce({ message: "disk full", originalDamaged });
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_originalDamaged_messageWarnsFileMayBeDamaged", async (action) => {
+      const { file, tabs: [a] } = await openTabs("a");
       dialogMocks.save.mockResolvedValue("/tmp/a.md");
-      diskFull();
+      backendFails(true);
 
       expect(await file[action]()).toBe(false);
-      expect(shownMessages()).toEqual([`儲存失敗：Error: disk full\n\n${HINT}`]);
+      expect(shownMessages()).toEqual([`儲存失敗：disk full\n\n${HINT}`]);
+      expect(a.dirty).toBe(true);
+    });
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_originalIntact_marksDirtyWithoutDamageHint", async (action) => {
+      const { file, tabs: [a] } = await openTabs("a");
+      dialogMocks.save.mockResolvedValue("/tmp/a.md");
+      backendFails(false);
+
+      expect(await file[action]()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：disk full"]);
+      expect(a.dirty).toBe(true); // 原檔沒事，但這次的內容沒存進去
+    });
+
+    it("test_saveFails_beforeBackendRuns_messageHasNoDamageHint", async () => {
+      const { file, tabs: [a] } = await openTabs("a");
+      saveMocks.write.mockRejectedValueOnce("invalid args"); // Tauri 自己擋下時給的是字串
+
+      expect(await file.saveFile()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：invalid args"]);
+      expect(a.dirty).toBe(true);
     });
 
     // 原檔沒被動到，或檔案其實已經寫好：叫人另存只會嚇到人
