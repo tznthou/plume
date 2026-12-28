@@ -5,7 +5,6 @@ export interface CustomTheme {
   id: string;
   name: string;
   cssContent: string;
-  filePath: string;
 }
 
 export type ThemeChoice = string;
