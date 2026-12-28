@@ -353,6 +353,7 @@ describe.each([
     await loadAppWithDirtyTabs("a");
     arrange();
     await leaveOnFakeClock();
+    expect(asks, "已經知道失敗就該馬上問，不是等滿上限").toHaveLength(1);
     await wait(1100);
 
     expect(asks).toHaveLength(1);
@@ -360,6 +361,19 @@ describe.each([
     await answerOnFakeClock(0, true);
     expect(tauri.destroy).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+
+  it("test_leave_restoreNeverCompletes_stopsPollingOnceAsking", async () => {
+    await loadAppWithDirtyTabs("a");
+    minimize(Infinity);
+    await leaveOnFakeClock();
+    await wait(1100);
+    expect(asks).toHaveLength(1);
+
+    const polled = tauri.isMinimized.mock.calls.length;
+    expect(polled).toBeGreaterThan(2); // 上限之前真的有在輪詢
+    await wait(1000);
+    expect(tauri.isMinimized).toHaveBeenCalledTimes(polled);
   });
 
   it("test_leave_lateMinimizedAnswer_doesNotRestoreWhileAsking", async () => {
@@ -436,10 +450,14 @@ describe.each([
 });
 
 describe("window permissions", () => {
-  it("test_capability_allowsUnminimize_butNotClose", () => {
+  it("test_capability_windowPermissions_areExactlyTheOnesUsed", () => {
     const capability = JSON.parse(readFileSync(join(process.cwd(), "src-tauri/capabilities/default.json"), "utf8"));
-    // 少了這條，還原會被 Tauri 拒絕而退回「照樣詢問」，畫面上看起來就像沒修
-    expect(capability.permissions).toContain("core:window:allow-unminimize");
-    expect(capability.permissions).not.toContain("core:window:allow-close");
+    const ids = capability.permissions.map((p: string | { identifier: string }) => (typeof p === "string" ? p : p.identifier));
+    // 少 destroy 視窗關不掉；少 unminimize 會退回「照樣詢問」，畫面上看起來就像沒修
+    expect(ids.filter((id: string) => id.startsWith("core:window:")).sort()).toEqual([
+      "core:window:allow-destroy",
+      "core:window:allow-set-title",
+      "core:window:allow-unminimize",
+    ]);
   });
 });
