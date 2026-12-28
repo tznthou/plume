@@ -86,6 +86,7 @@
     "cancelLabel": "Cancel",
     "saveFailedTitle": "Save Failed",
     "saveFailedMessage": "Save failed: {error}",
+    "saveFailedDamagedHint": "The original file may be damaged. Use Save As to save a copy first.",
     "openFailedTitle": "Open Failed",
     "openFailedMessage": "Cannot open file: {error}",
     "copyFailedTitle": "Copy Failed",

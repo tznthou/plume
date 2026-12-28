@@ -780,6 +780,58 @@ describe("edits and tab changes while saving or closing", () => {
       expect(a.dirty).toBe(true);
     });
 
+    const shownMessages = () => dialogMocks.message.mock.calls.map(([text]) => text);
+    const HINT = "原檔可能已損壞，請先另存。";
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_ownPath_messageWarnsFileMayBeDamaged", async (action) => {
+      const { file } = await openTabs("a");
+      dialogMocks.save.mockResolvedValue("/tmp/a.md");
+      diskFull();
+
+      expect(await file[action]()).toBe(false);
+      expect(shownMessages()).toEqual([`儲存失敗：Error: disk full\n\n${HINT}`]);
+    });
+
+    // 原檔沒被動到，或檔案其實已經寫好：叫人另存只會嚇到人
+    it("test_saveAsFails_otherPath_messageHasNoDamageHint", async () => {
+      const { file } = await openTabs("a");
+      dialogMocks.save.mockResolvedValue("/tmp/copy.md");
+      diskFull();
+
+      expect(await file.saveAs()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：Error: disk full"]);
+    });
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_untitled_messageHasNoDamageHint", async (action) => {
+      const file = await loadFileModule();
+      type(file, "新文件");
+      dialogMocks.save.mockResolvedValue("/tmp/new.md");
+      diskFull();
+
+      expect(await file[action]()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：Error: disk full"]);
+    });
+
+    it("test_save_writtenButTitleUpdateFails_messageHasNoDamageHint", async () => {
+      const { file } = await openTabs("a");
+      windowMocks.setTitle.mockRejectedValueOnce(new Error("title failed"));
+
+      await file.saveFile();
+      expect(written()).toHaveLength(1);
+      expect(shownMessages()).toEqual(["儲存失敗：Error: title failed"]);
+    });
+
+    it("test_saveAs_pathCollision_messageHasNoDamageHint", async () => {
+      const { file } = await openTabs("a", "b");
+      dialogMocks.save.mockResolvedValue("/tmp/a.md"); // 前景是 b
+
+      expect(await file.saveAs()).toBe(false);
+      expect(written()).toEqual([]);
+      expect(shownMessages()).toHaveLength(1);
+      expect(shownMessages()[0]).toContain("a.md");
+      expect(shownMessages()[0]).not.toContain(HINT);
+    });
+
     it("test_saveSucceeds_afterFailure_clearsDirty", async () => {
       const { file, tabs: [a] } = await openTabs("a");
       diskFull();
