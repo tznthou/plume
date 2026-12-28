@@ -47,7 +47,10 @@ vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDr
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => {} }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.0.0" }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: async (cmd: string) => (cmd === "load_locales" ? {} : []),
+  invoke: async (cmd: string, args?: { path: string; contents: string }) => {
+    if (cmd === "save_markdown_file") return tauri.writeTextFile(args!.path, args!.contents);
+    return cmd === "load_locales" ? {} : [];
+  },
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
 vi.mock("@tauri-apps/plugin-store", () => ({
