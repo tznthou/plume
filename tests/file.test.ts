@@ -1,6 +1,6 @@
 // Task 4 檔案操作測試（docs/PLAN.md 測試設計）。Tauri IPC 全部 mock，
 // file.ts 的 DocState 是模組級單例，每個測試以 resetModules + 動態 import 取得乾淨狀態。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const dialogMocks = vi.hoisted(() => ({
   open: vi.fn(),
@@ -422,5 +422,477 @@ describe("closeTab with unsaved changes", () => {
 
     expect(await closing).toBe(true);
     expect(file.getTabs().map((x) => x.id)).toEqual([last.id]);
+  });
+});
+
+// 存檔與關閉途中使用者仍能打字、切分頁、關分頁。寫檔與對話框都由測試決定何時結束，
+// 編輯器換成有狀態的替身，才分得出每個分頁各自的內容。
+describe("edits and tab changes while saving or closing", () => {
+  type FileModule = Awaited<ReturnType<typeof loadFileModule>>;
+  interface Deferred<T> { promise: Promise<T>; resolve: (value: T) => void }
+
+  let doc = { text: "" };
+  let asks: Array<{ message: string; answer: (value: boolean) => void }> = [];
+
+  function defer<T = void>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  }
+
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
+
+  beforeEach(() => {
+    doc = { text: "" };
+    asks = [];
+    editorMocks.getContent.mockImplementation(() => doc.text);
+    editorMocks.getEditorState.mockImplementation(() => doc);
+    editorMocks.createEditorState.mockImplementation((text: string) => ({ text }));
+    editorMocks.restoreEditorState.mockImplementation((state: { text: string }) => { doc = state; });
+    for (const mock of [
+      dialogMocks.ask, dialogMocks.save, dialogMocks.open, fsMocks.readTextFile, fsMocks.writeTextFile,
+      coreMocks.invoke, recentMocks.addRecent, windowMocks.setTitle, windowMocks.destroy,
+    ]) mock.mockReset();
+    fsMocks.readTextFile.mockImplementation(async (path: string) => `${path} 原文`);
+    dialogMocks.ask.mockImplementation((message: string) => {
+      const { promise, resolve } = defer<boolean>();
+      asks.push({ message, answer: resolve });
+      return promise;
+    });
+  });
+
+  afterEach(() => {
+    editorMocks.getEditorState.mockReset().mockReturnValue({});
+    editorMocks.createEditorState.mockReset().mockReturnValue({});
+    editorMocks.restoreEditorState.mockReset();
+  });
+
+  function type(file: FileModule, text: string) {
+    doc = { text };
+    file.markDirty();
+  }
+
+  async function answer(index: number, value: boolean) {
+    asks[index].answer(value);
+    await flush();
+  }
+
+  async function openTabs(...names: string[]) {
+    const file = await loadFileModule();
+    for (const name of names) await file.openRecent(`/tmp/${name}.md`);
+    return { file, tabs: [...file.getTabs()] };
+  }
+
+  async function openDirtyTabs(...names: string[]) {
+    const { file, tabs } = await openTabs(...names);
+    for (const [i, name] of names.entries()) {
+      await file.selectTab(tabs[i].id);
+      type(file, `${name} 改過`);
+    }
+    return { file, tabs };
+  }
+
+  async function windowCloser(file: FileModule) {
+    await file.initFileModule();
+    const handler = windowMocks.onCloseRequested.mock.calls.at(-1)![0];
+    return async () => {
+      const event = { preventDefault: vi.fn() };
+      const done: Promise<unknown> = handler(event).then(() => null, (e: unknown) => e);
+      await flush();
+      return { event, done };
+    };
+  }
+
+  const written = () => fsMocks.writeTextFile.mock.calls;
+
+  describe("save", () => {
+    it("test_save_editedDuringWrite_staysDirty", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a");
+      const write = defer();
+      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+
+      const saving = file.saveFile();
+      await flush();
+      type(file, "a 又改了");
+      write.resolve();
+
+      expect(await saving).toBe(true);
+      expect(written()).toEqual([["/tmp/a.md", "a 改過"]]);
+      expect(a.dirty).toBe(true);
+      expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md ●");
+      expect(recentMocks.addRecent).toHaveBeenCalledTimes(1); // 只有開檔那次：已有路徑的存檔不重記
+    });
+
+    it("test_save_editedDuringGrantScope_staysDirty", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a");
+      const grant = defer();
+      coreMocks.invoke.mockReturnValueOnce(grant.promise);
+
+      const saving = file.saveFile();
+      await flush();
+      type(file, "a 又改了");
+      grant.resolve();
+
+      expect(await saving).toBe(true);
+      expect(a.dirty).toBe(true);
+      expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md ●");
+    });
+
+    it("test_save_cleanTabEditedDuringWrite_becomesDirty", async () => {
+      const { file, tabs: [a] } = await openTabs("a");
+      const write = defer();
+      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+
+      const saving = file.saveFile();
+      await flush();
+      type(file, "a 又改了");
+      write.resolve();
+
+      expect(await saving).toBe(true);
+      expect(a.dirty).toBe(true);
+      expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md ●");
+    });
+
+    it("test_saveAs_editedDuringWrite_updatesPathAndStaysDirty", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a");
+      dialogMocks.save.mockResolvedValue("/tmp/copy.md");
+      const write = defer();
+      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+
+      const saving = file.saveAs();
+      await flush();
+      type(file, "a 又改了");
+      write.resolve();
+
+      expect(await saving).toBe(true);
+      expect(written()).toEqual([["/tmp/copy.md", "a 改過"]]);
+      expect(a).toMatchObject({ path: "/tmp/copy.md", dirty: true });
+      expect(windowMocks.setTitle).toHaveBeenLastCalledWith("copy.md ●");
+      expect(recentMocks.addRecent).toHaveBeenLastCalledWith("/tmp/copy.md");
+    });
+
+    it("test_save_editedThenSwitchedAwayDuringWrite_savedTabStaysDirty", async () => {
+      const { file, tabs: [a, b] } = await openTabs("a", "b");
+      await file.selectTab(a.id);
+      type(file, "a 改過");
+      const write = defer();
+      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+
+      const saving = file.saveFile();
+      await flush();
+      type(file, "a 又改了");
+      await file.selectTab(b.id);
+      write.resolve();
+
+      expect(await saving).toBe(true);
+      expect(a.dirty).toBe(true);
+      expect(b.dirty).toBe(false);
+    });
+
+    it("test_save_switchedAwayWithoutEditDuringWrite_clearsDirty", async () => {
+      const { file, tabs: [a, b] } = await openTabs("a", "b");
+      await file.selectTab(a.id);
+      type(file, "a 改過");
+      const write = defer();
+      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+
+      const saving = file.saveFile();
+      await flush();
+      await file.selectTab(b.id);
+      write.resolve();
+
+      expect(await saving).toBe(true);
+      expect(a.dirty).toBe(false); // 前景是 b，不能拿 b 的內容來比
+    });
+
+    it("test_save_editedWhileTitleUpdates_dirtyIndicatorStaysOn", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a");
+      const dirtySpy = vi.fn();
+      file.onDirtyChange(dirtySpy);
+      const title = defer();
+      windowMocks.setTitle.mockReturnValueOnce(title.promise);
+
+      const saving = file.saveFile();
+      await flush();
+      type(file, "a 又改了");
+      title.resolve();
+
+      expect(await saving).toBe(true);
+      expect(a.dirty).toBe(true);
+      expect(dirtySpy).toHaveBeenLastCalledWith(true);
+    });
+
+    it("test_saveAs_tabClosedWhilePickingLocation_doesNotWrite", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a", "b");
+      await file.selectTab(a.id);
+      const picked = defer<string>();
+      dialogMocks.save.mockReturnValueOnce(picked.promise);
+
+      const saving = file.saveAs();
+      const closing = file.closeTab(a.id);
+      await answer(0, false);
+      await answer(1, true);
+      expect(await closing).toBe(true);
+      picked.resolve("/tmp/copy.md");
+
+      expect(await saving).toBe(false);
+      expect(written()).toEqual([]);
+    });
+  });
+
+  describe("closeTab", () => {
+    it("test_closeTab_editedDuringWrite_keepsTabAndAsksAgain", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a");
+      const write = defer();
+      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+
+      const closing = file.closeTab(a.id);
+      await answer(0, true);
+      type(file, "a 又改了");
+      write.resolve();
+
+      expect(await closing).toBe(false);
+      expect(file.getTabs()).toEqual([a]);
+      expect(a.dirty).toBe(true);
+
+      const again = file.closeTab(a.id);
+      await flush();
+      expect(asks).toHaveLength(2);
+      await answer(1, true);
+      expect(await again).toBe(true);
+      expect(written()).toEqual([["/tmp/a.md", "a 改過"], ["/tmp/a.md", "a 又改了"]]);
+    });
+
+    it("test_closeTab_untitledEditedWhileRecordingRecent_keepsTab", async () => {
+      const file = await loadFileModule();
+      const [tab] = file.getTabs();
+      type(file, "新文件");
+      dialogMocks.save.mockResolvedValue("/tmp/new.md");
+      const recent = defer();
+      recentMocks.addRecent.mockReturnValueOnce(recent.promise);
+
+      const closing = file.closeTab(tab.id);
+      await answer(0, true);
+      expect(written()).toEqual([["/tmp/new.md", "新文件"]]);
+      type(file, "新文件又改了");
+      recent.resolve();
+
+      expect(await closing).toBe(false);
+      expect(file.getTabs()).toEqual([tab]);
+      expect(tab).toMatchObject({ path: "/tmp/new.md", dirty: true });
+    });
+
+    it("test_closeTab_alreadyClosedByOtherPrompt_saveDoesNotWrite", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a");
+      const first = file.closeTab(a.id);
+      const second = file.closeTab(a.id);
+      await answer(1, false);
+      await answer(2, true);
+      expect(await second).toBe(true);
+
+      await answer(0, true);
+
+      expect(await first).toBe(false);
+      expect(written()).toEqual([]);
+    });
+
+    it("test_closeTab_untitledAlreadyClosed_doesNotOpenSaveDialog", async () => {
+      const file = await loadFileModule();
+      const [tab] = file.getTabs();
+      type(file, "新文件");
+      dialogMocks.save.mockResolvedValue("/tmp/new.md");
+      const first = file.closeTab(tab.id);
+      const second = file.closeTab(tab.id);
+      await answer(1, false);
+      await answer(2, true);
+      expect(await second).toBe(true);
+
+      await answer(0, true);
+
+      expect(await first).toBe(false);
+      expect(dialogMocks.save).not.toHaveBeenCalled();
+      expect(written()).toEqual([]);
+    });
+
+    it("test_closeTab_untitledClosedWhilePickingLocation_doesNotWrite", async () => {
+      const file = await loadFileModule();
+      const [tab] = file.getTabs();
+      type(file, "新文件");
+      const picked = defer<string>();
+      dialogMocks.save.mockReturnValueOnce(picked.promise);
+      const first = file.closeTab(tab.id);
+      await answer(0, true);
+      const second = file.closeTab(tab.id);
+      await answer(1, false);
+      await answer(2, true);
+      expect(await second).toBe(true);
+
+      picked.resolve("/tmp/new.md");
+
+      expect(await first).toBe(false);
+      expect(written()).toEqual([]);
+    });
+  });
+
+  it("test_selectTab_unknownId_changesNothing", async () => {
+    const { file, tabs: [, b] } = await openDirtyTabs("a", "b");
+    const before = doc;
+    const snapshot = structuredClone(file.getTabs());
+    editorMocks.restoreEditorState.mockClear();
+
+    await file.selectTab("不存在");
+
+    expect(file.getActiveTabId()).toBe(b.id);
+    expect(doc).toBe(before);
+    expect(editorMocks.restoreEditorState).not.toHaveBeenCalled();
+    expect(file.getTabs()).toEqual(snapshot);
+  });
+
+  describe("window close", () => {
+    it("test_windowClose_editedDuringWrite_stopsAndAsksAgain", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a", "b");
+      const close = await windowCloser(file);
+      const write = defer();
+      fsMocks.writeTextFile.mockReturnValueOnce(write.promise);
+
+      const { done } = await close();
+      await answer(0, true);
+      type(file, "a 又改了");
+      write.resolve();
+      await flush();
+
+      expect(asks).toHaveLength(1); // 不再問 b
+      expect(await done).toBeNull();
+      expect(windowMocks.destroy).not.toHaveBeenCalled();
+      expect(a.dirty).toBe(true);
+
+      await close();
+      expect(asks).toHaveLength(2);
+      expect(asks[1].message).toContain("a.md");
+    });
+
+    it("test_windowClose_savedTabEditedWhileAskingNext_doesNotDestroy", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a", "b");
+      const close = await windowCloser(file);
+      const { done } = await close();
+      await answer(0, true);
+      await file.selectTab(a.id);
+      type(file, "a 又改了");
+      await answer(1, true);
+
+      expect(await done).toBeNull();
+      expect(windowMocks.destroy).not.toHaveBeenCalled();
+      expect(a.dirty).toBe(true);
+      expect(written()).toEqual([["/tmp/a.md", "a 改過"], ["/tmp/b.md", "b 改過"]]);
+    });
+
+    it("test_windowClose_cleanTabEditedWhileAsking_doesNotDestroy", async () => {
+      const { file, tabs: [a, b] } = await openTabs("a", "b");
+      await file.selectTab(a.id);
+      type(file, "a 改過");
+      const close = await windowCloser(file);
+      const { done } = await close();
+      await file.selectTab(b.id);
+      type(file, "b 改過");
+      await answer(0, true);
+
+      expect(await done).toBeNull();
+      expect(windowMocks.destroy).not.toHaveBeenCalled();
+    });
+
+    it("test_windowClose_newTabEditedWhileAsking_doesNotDestroy", async () => {
+      const { file } = await openDirtyTabs("a");
+      const close = await windowCloser(file);
+      const { done } = await close();
+      await file.newFile();
+      type(file, "新文件");
+      await answer(0, true);
+
+      expect(await done).toBeNull();
+      expect(windowMocks.destroy).not.toHaveBeenCalled();
+    });
+
+    it("test_windowClose_discardedTabUnchanged_destroys", async () => {
+      const { file } = await openDirtyTabs("a", "b");
+      const close = await windowCloser(file);
+      const { done } = await close();
+      await answer(0, false);
+      await answer(1, true); // 放棄 a
+      await answer(2, true); // 儲存 b
+
+      expect(await done).toBeNull();
+      expect(written()).toEqual([["/tmp/b.md", "b 改過"]]);
+      expect(windowMocks.destroy).toHaveBeenCalledOnce();
+    });
+
+    it("test_windowClose_discardedTabEditedAgain_doesNotDestroy", async () => {
+      const { file, tabs: [a] } = await openDirtyTabs("a", "b");
+      const close = await windowCloser(file);
+      const { done } = await close();
+      await answer(0, false);
+      await answer(1, true); // 放棄 a
+      await file.selectTab(a.id);
+      type(file, "a 又改了");
+      await answer(2, true); // 儲存 b
+
+      expect(await done).toBeNull();
+      expect(windowMocks.destroy).not.toHaveBeenCalled();
+    });
+
+    it("test_windowClose_laterTabClosedWhileAsking_skipsItAndDestroys", async () => {
+      const { file, tabs: [, b] } = await openDirtyTabs("a", "b", "c");
+      const close = await windowCloser(file);
+      const { done } = await close();
+      const closingB = file.closeTab(b.id);
+      await answer(1, false);
+      await answer(2, true);
+      expect(await closingB).toBe(true);
+
+      await answer(0, true); // 回頭存 a
+      expect(asks).toHaveLength(4);
+      expect(asks[3].message).toContain("c.md"); // 跳過 b，直接問 c
+      await answer(3, true);
+
+      expect(await done).toBeNull();
+      expect(written()).toEqual([["/tmp/a.md", "a 改過"], ["/tmp/c.md", "c 改過"]]);
+      expect(windowMocks.destroy).toHaveBeenCalledOnce();
+    });
+
+    it("test_windowClose_requestedAgainWhileAsking_isBlockedWithoutSecondRound", async () => {
+      const { file } = await openDirtyTabs("a");
+      const close = await windowCloser(file);
+      const first = await close();
+      const second = await close();
+
+      expect(second.event.preventDefault).toHaveBeenCalledOnce();
+      expect(asks).toHaveLength(1);
+
+      await answer(0, true);
+      expect(await first.done).toBeNull();
+      expect(windowMocks.destroy).toHaveBeenCalledOnce();
+
+      type(file, "a 又改了"); // 成功結束後同樣能再關一次
+      await close();
+      expect(asks).toHaveLength(2);
+    });
+
+    it("test_windowClose_afterCancelOrError_canBeRequestedAgain", async () => {
+      const { file } = await openDirtyTabs("a");
+      const close = await windowCloser(file);
+      const cancelled = await close();
+      await answer(0, false);
+      await answer(1, false); // 不放棄 = 取消關窗
+      expect(await cancelled.done).toBeNull();
+
+      dialogMocks.ask.mockRejectedValueOnce(new Error("dialog failed"));
+      const failed = await close();
+      expect(await failed.done).toEqual(new Error("dialog failed"));
+
+      const last = await close();
+      expect(asks).toHaveLength(3);
+      await answer(2, true);
+      expect(await last.done).toBeNull();
+      expect(windowMocks.destroy).toHaveBeenCalledOnce();
+    });
   });
 });
