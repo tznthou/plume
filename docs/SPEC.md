@@ -22,13 +22,13 @@ flowchart TB
         store["plugin-store"]
         pscope["plugin-persisted-scope"]
         opener["plugin-opener"]
-        cmd["自訂 command（11 個）<br/>檔案：grant_scope / get_opened_urls<br/>冊：pick_codex_root / list_codex_files / delete_codex_folder<br/>i18n：load_locales / open_locales_dir<br/>主題：load_custom_themes / open_themes_dir / import_theme_file / copy_builtin_theme_template"]
+        cmd["自訂 command（12 個）<br/>檔案：grant_scope / get_opened_urls / save_markdown_file<br/>冊：pick_codex_root / list_codex_files / delete_codex_folder<br/>i18n：load_locales / open_locales_dir<br/>主題：load_custom_themes / open_themes_dir / import_theme_file / copy_builtin_theme_template"]
     end
     editor -- "updateListener<br/>debounce 50ms" --> renderer --> preview
     main --> editor & file & recent & codex & i18n & theme
     file -- IPC --> dialog & fs
     main -- "get_opened_urls<br/>open_locales_dir" --> cmd
-    file -- "grant_scope" --> cmd
+    file -- "grant_scope / save_markdown_file" --> cmd
     codex -- "pick_codex_root / list_codex_files<br/>唯讀列舉，不授權 fs scope" --> cmd
     codex -- "delete_codex_folder<br/>從核准清單移除冊 root" --> cmd
     i18n -- "load_locales" --> cmd
@@ -64,7 +64,7 @@ flowchart TB
 | `src/typewriter.ts` | 打字機模式：游標行固定畫面垂直中央。CM6 extension，僅「撰」態生效 | codemirror |
 | `src/reading-prefs.ts` | 閱讀字型（預設／Serif／Sans／Mono）與字級（12–24px），store 持久化 | plugin-store |
 | `src/context-menu.ts` | 自訂右鍵選單：編輯區剪下／複製／貼上／全選，預覽區複製／全選。取代原生選單以擋掉會毀掉未存內容的「重新載入」 | i18n |
-| `src-tauri/src/lib.rs` | Tauri builder：註冊五個官方 plugin ＋ **11 個自訂 command**——檔案兩個（`grant_scope` / `get_opened_urls`）、冊三個（`pick_codex_root` / `list_codex_files` / `delete_codex_folder`）、i18n 兩個（`load_locales` / `open_locales_dir`）、主題四個（`load_custom_themes` / `open_themes_dir` / `import_theme_file` / `copy_builtin_theme_template`）；`RunEvent::Opened` 檔案關聯處理 | tauri plugins, tauri-plugin-fs(FsExt), tauri-plugin-opener |
+| `src-tauri/src/lib.rs` | Tauri builder：註冊五個官方 plugin ＋ **12 個自訂 command**——檔案三個（`grant_scope` / `get_opened_urls` / `save_markdown_file`）、冊三個（`pick_codex_root` / `list_codex_files` / `delete_codex_folder`）、i18n 兩個（`load_locales` / `open_locales_dir`）、主題四個（`load_custom_themes` / `open_themes_dir` / `import_theme_file` / `copy_builtin_theme_template`）；`RunEvent::Opened` 檔案關聯處理 | tauri plugins, tauri-plugin-fs(FsExt), tauri-plugin-opener |
 
 ## IPC 邊界與權限（capabilities）
 
@@ -76,7 +76,8 @@ flowchart TB
 | 存檔對話框 | `plugin-dialog` `save()` | `dialog:allow-save` |
 | 訊息/確認框 | `plugin-dialog` `ask()/message()` | `dialog:allow-ask`, `dialog:allow-message` |
 | 讀文字檔 | `plugin-fs` `readTextFile()` | `fs:allow-read-text-file`（scope 僅 dialog 授權路徑） |
-| 寫文字檔 | `plugin-fs` `writeTextFile()` | `fs:allow-write-text-file`（同上） |
+| 存 Markdown 檔 | `invoke("save_markdown_file", { path, contents })` | `allow-save-markdown-file`（自訂 command；只接受 fs scope 已允許的路徑，先寫暫存檔再換掉原檔。見下方「Markdown 存檔」） |
+| 匯出 HTML 寫檔 | `plugin-fs` `writeTextFile()` | `fs:allow-write-text-file`（scope 僅 dialog 授權路徑；先清空再寫入，匯出檔是可重新產生的副本） |
 | 最近檔案持久化 | `plugin-store` | `store:default` |
 | 跨 session 路徑授權 | `plugin-persisted-scope` | （自動，無前端 API） |
 | 外開連結 | `plugin-opener` `openUrl()` | `opener:allow-open-url` |
@@ -104,6 +105,25 @@ flowchart TB
 冊（Codex）的開冊入口是 `pick_codex_root`：Rust 端持有原生資料夾 dialog，使用者實際選取的 canonical root 才會加入 approved-roots 白名單，並持久化於 `app_local_data_dir/codex_roots.json` 私有檔（不經 store plugin、不開 fs scope，前端與 XSS 無法任意寫入）。`list_codex_files` 只接受已核准 root，拒絕任意前端傳入路徑，避免 XSS 直接枚舉任意資料夾檔名。
 
 冊列舉本身仍以純 Rust `std::fs::read_dir` 遞迴列出 `.md` 路徑（後端不受 Tauri fs scope 限制）、**完全不呼叫 fs scope 授權**——「能列目錄」與「能讀檔內容」分離，列舉不等於可讀。使用者點某個 `.md` 才沿用 `grant_scope` 單檔授權，per-file 承重牆零增量（決策 46 方案 B）。列舉端 skip symlink + 深度上限 16，避免回傳 scope 外捷徑路徑或迴圈。
+
+### Markdown 存檔（`save_markdown_file`）
+
+`writeTextFile` 會先清空原檔再寫入，磁碟滿時原檔就沒了，所以 Markdown 存檔改由這個 command 負責：
+
+1. **權限**：與 `writeTextFile` 問同一個 fs scope，含 `..` 的路徑一律拒絕。另外把 symlink 與資料夾解析成真實位置再問一次——scope 只追一層連結，檔還不存在時只比字面路徑，單靠它擋不住連結把寫入帶到範圍外。不在範圍內就拒絕，什麼都不寫。
+2. **換檔**：在同一個資料夾建隱藏暫存檔（`.plume-save.*.tmp`，不含原檔名，避免長檔名超過上限），寫完並 sync 之後用 rename 換上。磁碟不支援 sync 時略過 sync。寫入失敗就刪掉暫存檔、回報錯誤，原檔一個位元組都不動。
+3. **symlink**：更新它指向的檔，連結本身保留。
+4. **唯讀檔**：拒絕並報錯。rename 只看資料夾權限，所以會先確認原檔可寫。
+5. **退回直接寫入**：原檔可寫，但系統不准換檔時（資料夾不讓建檔、ACL 禁止刪除、群組權限換檔後保留不了、Windows 上別的程式開著該檔），改用先清空再寫入，否則這些檔會變成存不了。只限權限類錯誤；空間不足等錯誤不退回。**走這條路時若寫入失敗，原檔仍可能受損。**
+
+換檔之後的屬性：
+
+| 平台 | 保留 | 不保留 |
+|------|------|--------|
+| macOS | 權限、群組、ACL、延伸屬性（含 Finder 標籤）、建立日期 | 擁有者（變成存檔的人）；群組換不回來但群組權限與其他人相同時，群組也會變 |
+| Windows | 隱藏等檔案屬性、替代資料流、建立日期 | 個別設定的 ACL（改由資料夾繼承）、擁有者 |
+
+硬連結會因換檔而斷開：存檔後只有這個檔名是新內容，其他名字仍指向舊內容。這是接受的取捨。
 
 ## 渲染管線規格
 
@@ -192,6 +212,6 @@ interface RecentStore {
 | 情境 | 行為 | UX |
 |------|------|-----|
 | 讀檔失敗（檔案被移走/無權限） | 不載入、不改變現有編輯內容 | 非阻斷提示 + 自動從最近清單移除 |
-| 寫檔失敗（磁碟/權限） | 保留編輯內容。存回分頁自己的路徑時一律標成 dirty（原檔可能已被清空或只寫了一部分），且在 dialog 之前生效；另存到別的路徑時 dirty 維持原狀 | 阻斷 dialog 顯示原因，可重試另存 |
+| 寫檔失敗（磁碟/權限） | 保留編輯內容。寫暫存檔時失敗，原檔不受影響；只有退回直接寫入時失敗，原檔才可能已被清空或只寫了一部分。前端分不出是哪一種，所以存回分頁自己的路徑時一律標成 dirty，且在 dialog 之前生效；另存到別的路徑時 dirty 維持原狀 | 阻斷 dialog 顯示原因，可重試另存 |
 | 渲染例外 | `try-catch` 包住 `render()`，編輯區不受影響 | 預覽區顯示錯誤帶，下次輸入自動重試 |
 | store 損毀 | 重建空清單 | 靜默，不打擾使用 |

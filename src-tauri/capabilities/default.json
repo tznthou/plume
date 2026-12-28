@@ -30,6 +30,7 @@
     "allow-load-custom-themes",
     "allow-open-themes-dir",
     "allow-import-theme-file",
-    "allow-copy-builtin-theme-template"
+    "allow-copy-builtin-theme-template",
+    "allow-save-markdown-file"
   ]
 }

@@ -207,7 +207,7 @@ async function saveTab(tab: Tab): Promise<boolean> {
   }
 }
 
-// 檔案外掛先清空原檔再寫入，失敗時磁碟上的檔可能已不完整，分頁不能再當成已存
+// 後端不能換檔時會退回「先清空原檔再寫入」，那時失敗磁碟上的檔可能已不完整，分頁不能再當成已存
 function markWriteFailed(tab: Tab): void {
   tab.dirty = true;
   if (tab.id === activeTabId) {
@@ -215,6 +215,11 @@ function markWriteFailed(tab: Tab): void {
     updateTitle().catch((e) => console.warn("updateTitle failed in markWriteFailed:", e));
   }
   notifyTabsChange();
+}
+
+async function writeMarkdown(path: string, content: string): Promise<void> {
+  // 落單的 surrogate（例如被切成一半的 emoji）會讓 IPC 的 JSON 解析失敗，換成 U+FFFD，與 TextEncoder 一致
+  await invoke("save_markdown_file", { path, contents: content.replace(/\p{Surrogate}/gu, "\uFFFD") });
 }
 
 async function writeToPath(tab: Tab, path: string): Promise<boolean> {
@@ -228,7 +233,7 @@ async function writeToPath(tab: Tab, path: string): Promise<boolean> {
   try {
     const contentToSave = currentContent(tab);
     try {
-      await writeTextFile(path, contentToSave);
+      await writeMarkdown(path, contentToSave);
     } catch (e) {
       if (path === tab.path) markWriteFailed(tab);
       throw e;

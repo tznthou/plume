@@ -939,6 +939,319 @@ fn replace_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
     Ok(())
 }
 
+// ----- Markdown 存檔 -----
+//
+// 跟 replace_atomically 一樣是「寫暫存檔、sync、rename 換上」，但對象是使用者的檔，多了幾件
+// replace_atomically 不該做的事：保留原檔的權限與延伸屬性、拒絕唯讀檔、不能換檔時退回直接寫入。
+
+// 寫入與換檔兩步可以抽換，測試才能模擬磁碟滿或換檔被拒，不必真的塞滿磁碟。
+struct SaveSteps<'a> {
+    write: &'a dyn Fn(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+    rename: &'a dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+}
+
+const SAVE_STEPS: SaveSteps<'static> = SaveSteps {
+    write: &|file, bytes| {
+        file.write_all(bytes)?;
+        sync_to_disk(file)
+    },
+    rename: &|from, to| std::fs::rename(from, to),
+};
+
+enum ReplaceError {
+    // 系統不准在這裡換檔（資料夾不讓建檔、換檔被拒）。原檔還沒被動過，可以改用直接寫入。
+    Refused,
+    // 其他失敗，例如空間不足。這時直接寫入會先清空原檔再失敗，不能退回。
+    Failed(std::io::Error),
+}
+
+impl ReplaceError {
+    // 只用在建暫存檔與換檔這兩步。寫入內容那一步的錯誤不論種類一律是 Failed。
+    fn classify(e: std::io::Error) -> Self {
+        if is_access_denied(&e) {
+            Self::Refused
+        } else {
+            Self::Failed(e)
+        }
+    }
+}
+
+fn is_access_denied(e: &std::io::Error) -> bool {
+    // Windows 上別的程式開著檔案時回 ERROR_SHARING_VIOLATION(32) 或 ERROR_LOCK_VIOLATION(33)，
+    // std 沒把這兩個歸類成 PermissionDenied。
+    e.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+}
+
+// std 沒有提供的 macOS 系統函式，都在每個程式必定連結的 libSystem 裡，不需要新的 crate。
+#[cfg(target_os = "macos")]
+mod macos_sys {
+    use std::ffi::{c_char, c_int, c_void};
+
+    // <copyfile.h>：COPYFILE_ACL | COPYFILE_STAT | COPYFILE_XATTR
+    pub const COPYFILE_METADATA: u32 = 0b111;
+    // <sys/unistd.h>
+    pub const DELETE_OK: c_int = 1 << 12;
+
+    extern "C" {
+        pub fn fcopyfile(from: c_int, to: c_int, state: *mut c_void, flags: u32) -> c_int;
+        pub fn access(path: *const c_char, mode: c_int) -> c_int;
+        pub fn fsync(fd: c_int) -> c_int;
+    }
+}
+
+// async：存檔要等資料落到磁碟，不能在主執行緒上做。
+//
+// 權限範圍與 writeTextFile 相同：SafePathBuf 拒絕含 `..` 的路徑，再問同一個 fs scope。
+// scope 只追一層 symlink，檔還不存在時只比字面路徑，所以解析出真正要寫的位置後再問一次，
+// 連結才不能把寫入帶到範圍外。
+#[tauri::command(async)]
+fn save_markdown_file<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: tauri::path::SafePathBuf,
+    contents: String,
+) -> Result<(), String> {
+    let path: &std::path::Path = path.as_ref();
+    let scope = app.fs_scope();
+    let forbidden = || format!("forbidden path: {}", path.display());
+    let failed = |e| format!("failed to save file at path: {} with error: {e}", path.display());
+
+    if !scope.is_allowed(path) {
+        return Err(forbidden());
+    }
+    let target = resolve_save_target(path).map_err(failed)?;
+    if !scope.is_allowed(&target) {
+        return Err(forbidden());
+    }
+    save_file(&target, contents.as_bytes(), &SAVE_STEPS).map_err(failed)
+}
+
+// 真正要寫的位置：symlink 追到底，資料夾也換成真實路徑。檔可以還不存在。
+// 不解析的話，rename 會把 symlink 本身換成一般檔，它指向的檔反而沒更新。
+fn resolve_save_target(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // 繞圈的連結 canonicalize 自己會回錯；上限只防解析途中連結一直被改。
+    for _ in 0..32 {
+        match path.canonicalize() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            resolved => return resolved,
+        }
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        };
+        match std::fs::read_link(&path) {
+            // 指向還不存在的檔。相對連結以連結所在的資料夾為準；絕對連結 join 後就是它自己。
+            Ok(points_to) => path = dir.join(points_to),
+            Err(_) => return Ok(dir.canonicalize()?.join(name)),
+        }
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
+}
+
+// target 必須是 resolve_save_target 的結果。
+fn save_file(target: &std::path::Path, bytes: &[u8], steps: &SaveSteps) -> std::io::Result<()> {
+    let exists = match std::fs::metadata(target) {
+        // 具名管道、裝置之類沒有「換檔」可言；資料夾則會在這裡開檔失敗。
+        Ok(meta) if !meta.is_file() => return write_in_place(target, bytes),
+        Ok(_) => {
+            // rename 只看資料夾的權限，不先確認原檔可寫，唯讀檔會被悄悄蓋掉。只開不寫，不動內容。
+            std::fs::OpenOptions::new().write(true).open(target)?;
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    match replace_file(target, exists, bytes, steps) {
+        Ok(()) => Ok(()),
+        Err(ReplaceError::Refused) => write_in_place(target, bytes),
+        Err(ReplaceError::Failed(e)) => Err(e),
+    }
+}
+
+// 先清空再寫，中途失敗會毀掉原檔。只在系統不准換檔時使用，不然那些檔會變成存不了。
+fn write_in_place(target: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(target)?
+        .write_all(bytes)
+}
+
+fn replace_file(
+    target: &std::path::Path,
+    exists: bool,
+    bytes: &[u8],
+    steps: &SaveSteps,
+) -> Result<(), ReplaceError> {
+    let Some(dir) = target.parent() else {
+        return Err(ReplaceError::Failed(std::io::ErrorKind::InvalidInput.into()));
+    };
+    // 不用原檔名組暫存檔名：檔名已接近上限時，加上前後綴就建不出來。
+    let tmp = temp_path_for(dir, std::ffi::OsStr::new("plume-save"));
+    let mut file =
+        create_save_temp(&tmp, exists.then_some(target)).map_err(ReplaceError::classify)?;
+
+    let written = (steps.write)(&mut file, bytes);
+    drop(file);
+    let result = written
+        .map_err(ReplaceError::Failed)
+        .and_then(|()| (steps.rename)(&tmp, target).map_err(ReplaceError::classify));
+    if result.is_err() {
+        // 理由同 write_temp_file：tmp 只有本次呼叫知道，刪除失敗一律忽略。
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+// 建一個空的暫存檔。有原檔時先把它的權限與延伸屬性搬過來，之後才寫內容，
+// 私人檔案的內容才不會有一段時間用較寬的權限躺在磁碟上。
+#[cfg(unix)]
+fn create_save_temp(
+    tmp: &std::path::Path,
+    original: Option<&std::path::Path>,
+) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let Some(original) = original else {
+        return options.open(tmp);
+    };
+    #[cfg(target_os = "macos")]
+    ensure_replaceable(original)?;
+    let file = options.mode(0o600).open(tmp)?;
+    if let Err(e) = carry_over_metadata(original, &file) {
+        drop(file);
+        let _ = std::fs::remove_file(tmp);
+        return Err(e);
+    }
+    Ok(file)
+}
+
+// ACL 可以禁止刪除一個檔，這種檔換不掉。要在建暫存檔之前就知道：那條 ACL 搬過去之後，
+// 連暫存檔都會刪不掉。
+#[cfg(target_os = "macos")]
+fn ensure_replaceable(original: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(original.as_os_str().as_bytes())?;
+    // SAFETY：path 是以 NUL 結尾、呼叫期間都有效的字串。
+    if unsafe { macos_sys::access(path.as_ptr(), macos_sys::DELETE_OK) } != 0 {
+        let e = std::io::Error::last_os_error();
+        // 其他錯誤代表檔案系統答不出來，交給後面真正的換檔判定。
+        if is_access_denied(&e) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+// 擁有者無法保留（一般使用者不能把檔送給別人），存檔後會變成存檔的人。
+#[cfg(unix)]
+fn carry_over_metadata(original: &std::path::Path, tmp: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::{fchown, MetadataExt};
+
+    let source = std::fs::File::open(original)?;
+    let before = source.metadata()?;
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::{fd::AsRawFd, macos::fs::FileTimesExt};
+
+        // 不用 std::fs::copy：它在 APFS 上走 clonefile，不會帶 ACL，還會多抄一份內容。
+        // 回傳值刻意不看：有的檔案系統不支援其中幾項，不該因此存不了；權限在下面另外確認。
+        // SAFETY：兩個 fd 在呼叫期間都開著；state 依文件可以是 NULL。
+        unsafe {
+            macos_sys::fcopyfile(
+                source.as_raw_fd(),
+                tmp.as_raw_fd(),
+                std::ptr::null_mut(),
+                macos_sys::COPYFILE_METADATA,
+            );
+        }
+        // fcopyfile 連修改時間都帶過來，要改回現在；建立日期則不保證帶到，補上。
+        let mut times = std::fs::FileTimes::new().set_modified(std::time::SystemTime::now());
+        if let Ok(created) = before.created() {
+            times = times.set_created(created);
+        }
+        let _ = tmp.set_times(times);
+    }
+
+    // 群組換不回來、而群組的權限又跟其他人不同時，換檔會把權限給錯人。
+    let group_matters = (before.mode() >> 3) & 0o7 != before.mode() & 0o7;
+    if tmp.metadata()?.gid() != before.gid()
+        && fchown(tmp, None, Some(before.gid())).is_err()
+        && group_matters
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    if tmp.metadata()?.mode() != before.mode() {
+        // 權限搬不過去就算不能換檔，不然私人檔案可能變成別人看得到。
+        tmp.set_permissions(before.permissions())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
+    }
+    Ok(())
+}
+
+// Windows：std::fs::copy 用 CopyFileExW，會帶上隱藏等屬性與替代資料流，然後清空、寫新內容。
+// 它不帶 ACL，換檔後的權限改由資料夾繼承而來。
+#[cfg(windows)]
+fn create_save_temp(
+    tmp: &std::path::Path,
+    original: Option<&std::path::Path>,
+) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::FileTimesExt;
+
+    let Some(original) = original else {
+        return std::fs::OpenOptions::new().write(true).create_new(true).open(tmp);
+    };
+    let copied = std::fs::copy(original, tmp).and_then(|_| {
+        let file = std::fs::OpenOptions::new().write(true).open(tmp)?;
+        file.set_len(0)?;
+        let mut times = std::fs::FileTimes::new().set_modified(std::time::SystemTime::now());
+        if let Ok(created) = std::fs::metadata(original).and_then(|m| m.created()) {
+            times = times.set_created(created);
+        }
+        let _ = file.set_times(times);
+        Ok(file)
+    });
+    if copied.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    copied
+}
+
+// 有些網路磁碟不支援 sync。舊的存檔方式從不 sync，不能因為多了這一步就讓那些檔存不了，
+// 所以「不支援」不算失敗；空間不足、I/O 錯誤照樣回報。
+fn sync_to_disk(file: &std::fs::File) -> std::io::Result<()> {
+    let result = file.sync_all();
+    // macOS 的 sync_all 用 F_FULLFSYNC，只有 APFS、HFS+、FAT、UDF 有實作，其他的退到一般的 fsync。
+    #[cfg(target_os = "macos")]
+    let result = match result {
+        Err(e) if is_sync_unsupported(&e) => {
+            use std::os::fd::AsRawFd;
+            // SAFETY：fd 在呼叫期間開著。
+            match unsafe { macos_sys::fsync(file.as_raw_fd()) } {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        }
+        result => result,
+    };
+    match result {
+        Err(e) if is_sync_unsupported(&e) => Ok(()),
+        result => result,
+    }
+}
+
+fn is_sync_unsupported(e: &std::io::Error) -> bool {
+    // Windows：ERROR_INVALID_FUNCTION、ERROR_NOT_SUPPORTED；macOS：EINVAL、ENOTTY、ENOTSUP。
+    let codes: &[i32] = if cfg!(windows) { &[1, 50] } else { &[22, 25, 45] };
+    e.kind() == std::io::ErrorKind::Unsupported
+        || e.raw_os_error().is_some_and(|code| codes.contains(&code))
+}
+
 // 把 seeds 裡缺的檔種進 dir，回傳每一份失敗的「檔名: 原因」。逐份獨立，一份失敗不擋其他份。
 // 不依賴 AppHandle，方便單元測試。
 //
@@ -983,7 +1296,8 @@ pub fn run() {
             load_custom_themes,
             open_themes_dir,
             import_theme_file,
-            copy_builtin_theme_template
+            copy_builtin_theme_template,
+            save_markdown_file
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1614,5 +1928,363 @@ mod tests {
             "symlink 被改動"
         );
         assert_eq!(names, ["en.json"], "目錄有多餘的檔（暫存檔沒清掉？）");
+    }
+
+    // ----- Markdown 存檔 -----
+
+    const OLD_NOTE: &str = "# 舊內容\n\n這份比新內容長，沒截斷或寫一半都看得出來。\n";
+    const NEW_NOTE: &str = "# 新內容\n";
+
+    // 建一個裝著 note.md（舊內容）的測試目錄，回傳（目錄, note.md）。
+    fn dir_with_note(test_name: &str) -> (PathBuf, PathBuf) {
+        let base = fresh_test_dir(test_name);
+        std::fs::create_dir_all(&base).unwrap();
+        // macOS 的暫存目錄本身在 symlink 底下（/var → /private/var），先取真實路徑，斷言才好比對。
+        let base = base.canonicalize().unwrap();
+        let note = base.join("note.md");
+        std::fs::write(&note, OLD_NOTE).unwrap();
+        (base, note)
+    }
+
+    fn read(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("讀不到 {}: {e}", path.display()))
+    }
+
+    // 模擬寫到一半磁碟出錯：先真的寫進前半段，再回錯。
+    fn failing_write(
+        kind: std::io::ErrorKind,
+    ) -> impl Fn(&mut std::fs::File, &[u8]) -> std::io::Result<()> {
+        move |file, bytes| {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            Err(kind.into())
+        }
+    }
+
+    // PermissionDenied 也在內：寫入階段的錯誤不論種類都不能退回直接寫入，只有建檔與換檔可以。
+    #[test]
+    fn save_write_failure_leaves_original_untouched() {
+        use std::io::ErrorKind;
+        let (base, note) = dir_with_note("save_write_failure_leaves_original_untouched");
+        for kind in [ErrorKind::StorageFull, ErrorKind::Other, ErrorKind::PermissionDenied] {
+            let steps = SaveSteps { write: &failing_write(kind), ..SAVE_STEPS };
+
+            let err = save_file(&note, NEW_NOTE.as_bytes(), &steps).expect_err("寫入失敗應回 Err");
+            assert_eq!(err.kind(), kind);
+            assert_eq!(read(&note), OLD_NOTE, "{kind:?}: 原檔被改動");
+            assert_eq!(list_file_names(&base), ["note.md"], "{kind:?}: 留下暫存檔");
+
+            save_file(&base.join("new.md"), NEW_NOTE.as_bytes(), &steps).expect_err("應回 Err");
+            assert_eq!(list_file_names(&base), ["note.md"], "{kind:?}: 留下寫一半的新檔");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn save_replaces_existing_and_creates_missing_file() {
+        let (base, note) = dir_with_note("save_replaces_existing_and_creates_missing_file");
+        let created = base.join("另存.md");
+
+        save_file(&note, NEW_NOTE.as_bytes(), &SAVE_STEPS).expect("覆寫應成功");
+        save_file(&created, NEW_NOTE.as_bytes(), &SAVE_STEPS).expect("建立新檔應成功");
+        assert_eq!(read(&note), NEW_NOTE);
+        assert_eq!(read(&created), NEW_NOTE);
+
+        save_file(&note, b"", &SAVE_STEPS).expect("存成空檔應成功");
+        assert_eq!(read(&note), "");
+        assert_eq!(list_file_names(&base), ["note.md", "另存.md"], "目錄有多餘的檔");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 換檔的那一刻，暫存檔必須已經是完整的新內容，而原檔還是舊的。
+    #[test]
+    fn save_swaps_in_a_complete_file() {
+        let (base, note) = dir_with_note("save_swaps_in_a_complete_file");
+        let swapped = std::cell::Cell::new(false);
+        let rename = |from: &std::path::Path, to: &std::path::Path| {
+            assert_eq!(read(from), NEW_NOTE, "換檔時暫存檔還不完整");
+            assert_eq!(read(to), OLD_NOTE, "換檔之前原檔就被動過");
+            assert_eq!(from.parent(), to.parent(), "暫存檔不在同一個目錄");
+            swapped.set(true);
+            std::fs::rename(from, to)
+        };
+
+        save_file(&note, NEW_NOTE.as_bytes(), &SaveSteps { rename: &rename, ..SAVE_STEPS }).unwrap();
+        assert!(swapped.get(), "沒有走換檔");
+        assert_eq!(read(&note), NEW_NOTE);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 換檔被拒時：權限類退回直接寫入，其他錯誤原檔不動。
+    #[test]
+    fn save_falls_back_only_when_rename_is_denied() {
+        use std::io::ErrorKind;
+        let (base, note) = dir_with_note("save_falls_back_only_when_rename_is_denied");
+        for kind in [ErrorKind::StorageFull, ErrorKind::Other] {
+            let rename = |_: &std::path::Path, _: &std::path::Path| Err(kind.into());
+            let steps = SaveSteps { rename: &rename, ..SAVE_STEPS };
+            let err = save_file(&note, NEW_NOTE.as_bytes(), &steps).expect_err("應回 Err");
+            assert_eq!(err.kind(), kind);
+            assert_eq!(read(&note), OLD_NOTE, "{kind:?}: 原檔被改動");
+            assert_eq!(list_file_names(&base), ["note.md"], "{kind:?}: 留下暫存檔");
+        }
+
+        let denied = |_: &std::path::Path, _: &std::path::Path| Err(ErrorKind::PermissionDenied.into());
+        save_file(&note, NEW_NOTE.as_bytes(), &SaveSteps { rename: &denied, ..SAVE_STEPS })
+            .expect("換檔被拒應退回直接寫入");
+        assert_eq!(read(&note), NEW_NOTE);
+        assert_eq!(list_file_names(&base), ["note.md"], "退回後留下暫存檔");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_falls_back_when_directory_refuses_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (base, note) = dir_with_note("save_falls_back_when_directory_refuses_temp_file");
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = save_file(&note, NEW_NOTE.as_bytes(), &SAVE_STEPS);
+        let new_file = save_file(&base.join("new.md"), NEW_NOTE.as_bytes(), &SAVE_STEPS);
+
+        // 先還原權限再斷言，失敗時才不會留下刪不掉的唯讀目錄。
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let after = read(&note);
+        let names = list_file_names(&base);
+        let _ = std::fs::remove_dir_all(&base);
+
+        result.expect("資料夾唯讀但檔案可寫，應仍存得了");
+        assert_eq!(after, NEW_NOTE);
+        assert!(new_file.is_err(), "唯讀資料夾裡建不了新檔");
+        assert_eq!(names, ["note.md"]);
+    }
+
+    // rename 只看資料夾權限，不擋的話唯讀檔會被悄悄換掉。
+    #[test]
+    fn save_refuses_readonly_file() {
+        let (base, note) = dir_with_note("save_refuses_readonly_file");
+        let writable = std::fs::metadata(&note).unwrap().permissions();
+        let mut readonly = writable.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&note, readonly).unwrap();
+
+        let result = save_file(&note, NEW_NOTE.as_bytes(), &SAVE_STEPS);
+        let after = read(&note);
+        let still_readonly = std::fs::metadata(&note).unwrap().permissions().readonly();
+        let names = list_file_names(&base);
+        // Windows 刪不掉唯讀檔，先還原再清理。
+        let _ = std::fs::set_permissions(&note, writable);
+        let _ = std::fs::remove_dir_all(&base);
+
+        let err = result.expect_err("唯讀檔應拒絕");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(after, OLD_NOTE, "唯讀檔被改動");
+        assert!(still_readonly, "唯讀屬性被拿掉");
+        assert_eq!(names, ["note.md"]);
+    }
+
+    // 檔名上限多半是 255 bytes：這個檔名 243 bytes，再加前後綴就會超過。
+    #[test]
+    fn save_handles_long_file_name() {
+        let (base, _) = dir_with_note("save_handles_long_file_name");
+        let long = base.join(format!("{}.md", "字".repeat(80)));
+        let swapped = std::cell::Cell::new(0);
+        let rename = |from: &std::path::Path, to: &std::path::Path| {
+            swapped.set(swapped.get() + 1);
+            std::fs::rename(from, to)
+        };
+        let steps = SaveSteps { rename: &rename, ..SAVE_STEPS };
+
+        save_file(&long, OLD_NOTE.as_bytes(), &steps).expect("長檔名建立失敗");
+        save_file(&long, NEW_NOTE.as_bytes(), &steps).expect("長檔名覆寫失敗");
+        assert_eq!(read(&long), NEW_NOTE);
+        assert_eq!(swapped.get(), 2, "長檔名沒有走換檔");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 相對連結、多層連結、指向還不存在的檔：連結都要留著，寫到它最後指向的檔。
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_through_symlinks() {
+        use std::os::unix::fs::symlink;
+        let (base, note) = dir_with_note("save_writes_through_symlinks");
+        let links = base.join("links");
+        std::fs::create_dir(&links).unwrap();
+        let cases = [
+            ("absolute.md", note.clone(), note.clone()),
+            ("relative.md", PathBuf::from("../note.md"), note.clone()),
+            ("chain.md", PathBuf::from("relative.md"), note.clone()),
+            ("dangling.md", PathBuf::from("../created.md"), base.join("created.md")),
+        ];
+        for (name, points_to, real) in cases {
+            let link = links.join(name);
+            symlink(&points_to, &link).unwrap();
+            if real == note {
+                std::fs::write(&note, OLD_NOTE).unwrap();
+            }
+
+            let target = resolve_save_target(&link).unwrap();
+            assert_eq!(target, real, "{name}: 解析到錯的檔");
+            save_file(&target, NEW_NOTE.as_bytes(), &SAVE_STEPS).unwrap();
+
+            assert_eq!(std::fs::read_link(&link).expect("連結不見了"), points_to, "{name}");
+            assert_eq!(read(&real), NEW_NOTE, "{name}: 沒寫到連結指向的檔");
+        }
+        symlink("loop.md", links.join("loop.md")).unwrap();
+        assert!(resolve_save_target(&links.join("loop.md")).is_err(), "繞圈的連結應拒絕");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn run(cmd: &str, args: &[&str], path: &std::path::Path) -> String {
+        let out = std::process::Command::new(cmd).args(args).arg(path).output().unwrap();
+        assert!(out.status.success(), "{cmd} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_keeps_permissions_and_extended_attributes() {
+        use std::os::{macos::fs::FileTimesExt, unix::fs::{MetadataExt, PermissionsExt}};
+        const TAGS: &str = "com.apple.metadata:_kMDItemUserTags";
+        let (base, note) = dir_with_note("save_keeps_permissions_and_extended_attributes");
+        run("/usr/bin/xattr", &["-w", TAGS, "紅色"], &note);
+        run("/bin/chmod", &["+a", "group:everyone allow read"], &note);
+        // everyone（gid 12）人人都在裡面，跟暫存目錄的預設群組不同。
+        std::os::unix::fs::chown(&note, None, Some(12)).unwrap();
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o640)).unwrap();
+        // 建立日期早於修改日期：兩者相同的話，系統會自動把建立日期往前拉，測不出有沒有保留。
+        let day = |n: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400 * n);
+        let times = std::fs::FileTimes::new().set_created(day(18_000)).set_modified(day(19_000));
+        std::fs::File::options().write(true).open(&note).unwrap().set_times(times).unwrap();
+        let before = std::fs::metadata(&note).unwrap();
+
+        save_file(&note, NEW_NOTE.as_bytes(), &SAVE_STEPS).unwrap();
+
+        let after = std::fs::metadata(&note).unwrap();
+        let tags = run("/usr/bin/xattr", &["-p", TAGS], &note);
+        let acl = run("/bin/ls", &["-le"], &note);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_ne!(after.ino(), before.ino(), "沒有走換檔，這條測不到東西");
+        assert_eq!(after.mode(), before.mode(), "權限變了");
+        assert_eq!(after.gid(), before.gid(), "群組變了");
+        assert_eq!(after.created().unwrap(), before.created().unwrap(), "建立日期變了");
+        assert!(after.modified().unwrap() > before.modified().unwrap(), "修改日期沒更新");
+        assert_eq!(tags.trim_end(), "紅色", "Finder 標籤不見了");
+        assert!(acl.contains("group:everyone allow read"), "ACL 不見了: {acl}");
+    }
+
+    // ACL 禁止刪除的檔不能被換掉，而且那條 ACL 搬到暫存檔之後，連暫存檔都刪不掉。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_undeletable_file_leaves_no_temp_file() {
+        let (base, note) = dir_with_note("save_undeletable_file_leaves_no_temp_file");
+        run("/bin/chmod", &["+a", "group:everyone deny delete"], &note);
+
+        let result = save_file(&note, NEW_NOTE.as_bytes(), &SAVE_STEPS);
+        let after = read(&note);
+        let names = list_file_names(&base);
+        for name in &names {
+            run("/bin/chmod", &["-N"], &base.join(name));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+
+        result.expect("檔案可寫，應仍存得了");
+        assert_eq!(after, NEW_NOTE);
+        assert_eq!(names, ["note.md"], "留下刪不掉的暫存檔");
+    }
+
+    // ----- 存檔的權限邊界：直接呼叫 command 本體，scope 是 plugin-fs 建的真貨 -----
+
+    fn app_with_fs_scope() -> tauri::App<tauri::test::MockRuntime> {
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_fs::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    fn save_via_command(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let path = tauri::path::SafePathBuf::new(path.to_path_buf())?;
+        save_markdown_file(app.handle().clone(), path, NEW_NOTE.into())
+    }
+
+    #[test]
+    fn save_command_writes_only_allowed_paths() {
+        let (base, note) = dir_with_note("save_command_writes_only_allowed_paths");
+        let app = app_with_fs_scope();
+        let secret = base.join("secret.md");
+        std::fs::write(&secret, OLD_NOTE).unwrap();
+        let new = base.join("new.md");
+        app.fs_scope().allow_file(&note).unwrap();
+
+        for path in [&secret, &new] {
+            let err = save_via_command(&app, path).expect_err("範圍外應拒絕");
+            assert!(err.contains("forbidden path"), "拒絕的理由不對: {err}");
+        }
+        assert!(save_via_command(&app, &base.join("x/../note.md")).is_err(), "含 .. 的路徑應拒絕");
+        assert_eq!(read(&secret), OLD_NOTE, "範圍外的檔被改動");
+        assert_eq!(read(&note), OLD_NOTE);
+        assert_eq!(list_file_names(&base), ["note.md", "secret.md"], "拒絕之後仍寫了東西");
+
+        save_via_command(&app, &note).expect("範圍內應存得了");
+        assert_eq!(read(&note), NEW_NOTE);
+        app.fs_scope().allow_file(&new).unwrap(); // 另存新檔：dialog 授權時檔還不存在
+        save_via_command(&app, &new).expect("授權過的新檔應存得了");
+        assert_eq!(read(&new), NEW_NOTE);
+
+        app.fs_scope().forbid_file(&note).unwrap();
+        assert!(save_via_command(&app, &note).is_err(), "明確禁止的路徑應拒絕");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // hop.md → middle.md → 範圍外還不存在的檔：scope 只追一層連結，看到的 middle.md 在範圍內就放行；
+    // linkdir/new.md：檔還不存在時 scope 只比字面路徑，不會發現資料夾是連結。兩者都要靠解析後再驗一次。
+    #[cfg(unix)]
+    #[test]
+    fn save_command_does_not_follow_symlinks_out_of_scope() {
+        use std::os::unix::fs::symlink;
+        let (base, secret) = dir_with_note("save_command_does_not_follow_symlinks_out_of_scope");
+        let app = app_with_fs_scope();
+        let outside = base.join("outside");
+        let inside = base.join("inside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(&inside).unwrap();
+        app.fs_scope().allow_directory(&inside, true).unwrap();
+        symlink(&secret, inside.join("existing.md")).unwrap();
+        symlink(outside.join("a.md"), inside.join("dangling.md")).unwrap();
+        symlink(outside.join("b.md"), inside.join("middle.md")).unwrap();
+        symlink(inside.join("middle.md"), inside.join("hop.md")).unwrap();
+        symlink(&outside, inside.join("linkdir")).unwrap();
+
+        for name in ["existing.md", "dangling.md", "hop.md", "linkdir/new.md"] {
+            assert!(save_via_command(&app, &inside.join(name)).is_err(), "{name} 應拒絕");
+        }
+        assert!(
+            app.fs_scope().is_allowed(inside.join("hop.md"))
+                && app.fs_scope().is_allowed(inside.join("linkdir/new.md")),
+            "前提不成立：scope 自己就擋下了，這條測不到第二次檢查"
+        );
+        assert_eq!(read(&secret), OLD_NOTE, "範圍外的檔被改動");
+        assert!(list_file_names(&outside).is_empty(), "寫到範圍外");
+
+        let real = inside.join("real.md");
+        std::fs::write(&real, OLD_NOTE).unwrap();
+        let link = inside.join("link.md");
+        symlink(&real, &link).unwrap();
+        save_via_command(&app, &link).expect("連結與目標都在範圍內，應存得了");
+        assert_eq!(read(&real), NEW_NOTE);
+        assert!(link.is_symlink(), "連結被換成一般檔");
+
+        // scope 看不懂相對連結（拿行程的工作目錄去解），writeTextFile 因此會拒絕。
+        // 解析後的檔雖然在範圍內，也要一起拒絕：新 command 不能比 writeTextFile 寬。
+        std::fs::write(&real, OLD_NOTE).unwrap();
+        let relative = inside.join("relative.md");
+        symlink("real.md", &relative).unwrap();
+        assert!(!app.fs_scope().is_allowed(&relative), "前提不成立：scope 放行了相對連結");
+        assert!(save_via_command(&app, &relative).is_err(), "writeTextFile 會拒絕的路徑被放行");
+        assert_eq!(read(&real), OLD_NOTE);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -28,6 +28,10 @@ tauri-plugin-persisted-scope = { version = "2", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[dev-dependencies]
+# 只給測試用：test feature 提供 MockRuntime，權限測試才拿得到真正的 fs scope。
+tauri = { version = "2", features = ["test"] }
+
 [profile.release]
 lto = true
 strip = "symbols"
