@@ -30,6 +30,7 @@ import {
   closeTab,
   onTabsChange,
   getActiveTab,
+  requestQuit,
 } from "./file";
 import { getRecent } from "./recent";
 import { baseName, MD_EXT } from "./path-utils";
@@ -350,6 +351,7 @@ function rebuildMenu(): Promise<void> {
     onFontIncrease: () => { void increaseSize(); },
     onFontDecrease: () => { void decreaseSize(); },
     onFontReset: () => { void resetSize(); },
+    onQuit: () => void requestQuit(),
   }, {
     themeChoice: currentChoice(),
     fontFamily: currentFont(),

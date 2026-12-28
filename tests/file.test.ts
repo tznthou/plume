@@ -24,6 +24,8 @@ const windowMocks = vi.hoisted(() => ({
   setTitle: vi.fn(),
   onCloseRequested: vi.fn(),
   destroy: vi.fn(),
+  isMinimized: vi.fn(async () => false),
+  unminimize: vi.fn(),
 }));
 const recentMocks = vi.hoisted(() => ({
   getRecent: vi.fn(),

@@ -545,29 +545,74 @@ async function confirmCloseWindow(dirtyTabs: Tab[]): Promise<boolean> {
   return tabs.every((tab) => !tab.dirty || discarded.get(tab) === currentContent(tab));
 }
 
+const RESTORE_LIMIT_MS = 1000;
+const RESTORE_POLL_MS = 50;
+const RESTORE_SETTLE_MS = 500;
+
+const delay = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+// 詢問是掛在主視窗上的 sheet，視窗縮在 Dock 裡時按鈕點了沒作用，所以先叫回來。
+// 只是為了讓詢問能按：失敗或等太久都照樣返回，由呼叫端繼續問。
+async function restoreMinimizedWindow(): Promise<void> {
+  const win = getCurrentWindow();
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolve();
+    }, RESTORE_LIMIT_MS);
+  });
+  const restore = async () => {
+    // 過了上限才回答就別再動視窗，那時詢問已經開著
+    if (!(await win.isMinimized()) || expired) return;
+    await win.unminimize();
+    while (!expired && (await win.isMinimized())) await delay(RESTORE_POLL_MS);
+    // tao 沒有轉送「還原完成」的通知，isMinimized 可能在動畫途中就變 false，多等一下
+    await delay(RESTORE_SETTLE_MS);
+  };
+  try {
+    await Promise.race([restore(), limit]);
+  } catch (e) {
+    console.warn("restoring the minimized window failed:", e);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let closingWindow = false;
 
-export async function initFileModule(): Promise<void> {
-  const win = getCurrentWindow();
-  await win.onCloseRequested(async (event) => {
-    if (closingWindow) {
-      event.preventDefault();
-      return;
-    }
-    const active = getActiveTab();
-    if (active) {
-      active.content = getContent();
-      active.editorState = getEditorState();
-    }
-    const dirtyTabs = tabs.filter((t) => t.dirty);
-    if (dirtyTabs.length === 0) return;
+// 關閉鈕與選單的「結束」共用。沒呼叫 preventDefault 就返回 = 不必問，由呼叫端直接關
+async function handleCloseRequest(event: { preventDefault: () => void }): Promise<void> {
+  if (closingWindow) {
     event.preventDefault();
-    closingWindow = true;
-    try {
-      if (await confirmCloseWindow(dirtyTabs)) await win.destroy();
-    } finally {
-      closingWindow = false;
-    }
-  });
+    return;
+  }
+  const active = getActiveTab();
+  if (active) {
+    active.content = getContent();
+    active.editorState = getEditorState();
+  }
+  if (!tabs.some((t) => t.dirty)) return;
+  event.preventDefault();
+  closingWindow = true;
+  try {
+    await restoreMinimizedWindow();
+    // 等待期間分頁可能又被改、存檔或關掉，等完才列要問哪些
+    if (await confirmCloseWindow(tabs.filter((t) => t.dirty))) await getCurrentWindow().destroy();
+  } finally {
+    closingWindow = false;
+  }
+}
+
+// 只有一個視窗，destroy 之後 app 就會退出
+export async function requestQuit(): Promise<void> {
+  let prevented = false;
+  await handleCloseRequest({ preventDefault: () => { prevented = true; } });
+  if (!prevented) await getCurrentWindow().destroy();
+}
+
+export async function initFileModule(): Promise<void> {
+  await getCurrentWindow().onCloseRequested(handleCloseRequest);
   await updateTitle();
 }
