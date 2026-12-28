@@ -19,6 +19,8 @@
     "readModeDesc": "閲：閲読",
     "recentFiles": "最近使ったファイル",
     "switchCodex": "冊を切り替え",
+    "switchCodexPlaceholder": "冊を切り替え…",
+    "noCodex": "冊がありません",
     "openCodexFolder": "冊フォルダを開く",
     "importCodexFolder": "冊フォルダを読み込む",
     "deleteCodex": "冊を削除",

@@ -19,6 +19,8 @@
     "readModeDesc": "Read: Reading mode",
     "recentFiles": "Recent Files",
     "switchCodex": "Switch Codex",
+    "switchCodexPlaceholder": "Switch Codex…",
+    "noCodex": "No Codex Yet",
     "openCodexFolder": "Open Codex Folder",
     "importCodexFolder": "Import Codex Folder",
     "deleteCodex": "Delete Codex",

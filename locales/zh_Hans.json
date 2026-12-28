@@ -19,6 +19,8 @@
     "readModeDesc": "阅：阅读",
     "recentFiles": "最近文件",
     "switchCodex": "切换册",
+    "switchCodexPlaceholder": "切换册…",
+    "noCodex": "尚无册",
     "openCodexFolder": "打开册文件夹",
     "importCodexFolder": "导入册文件夹",
     "deleteCodex": "删除册",
