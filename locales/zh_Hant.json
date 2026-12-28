@@ -105,6 +105,7 @@
     "pathCollisionMessage": "「{path}」已在其他分頁開啟，請先關閉該分頁或選擇其他位置。"
   },
   "menu": {
+    "quit": "結束 Plume",
     "file": "檔案",
     "new": "新增",
     "open": "開啟…",

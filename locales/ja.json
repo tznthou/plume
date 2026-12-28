@@ -105,6 +105,7 @@
     "pathCollisionMessage": "「{path}」は別のタブで開いています。そのタブを閉じるか、別の場所を選択してください。"
   },
   "menu": {
+    "quit": "Plumeを終了",
     "file": "ファイル",
     "new": "新規",
     "open": "開く…",

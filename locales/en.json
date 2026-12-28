@@ -105,6 +105,7 @@
     "pathCollisionMessage": "\"{path}\" is already open in another tab. Close that tab first or choose a different location."
   },
   "menu": {
+    "quit": "Quit Plume",
     "file": "File",
     "new": "New",
     "open": "Open…",

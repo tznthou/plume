@@ -547,27 +547,36 @@ async function confirmCloseWindow(dirtyTabs: Tab[]): Promise<boolean> {
 
 let closingWindow = false;
 
-export async function initFileModule(): Promise<void> {
-  const win = getCurrentWindow();
-  await win.onCloseRequested(async (event) => {
-    if (closingWindow) {
-      event.preventDefault();
-      return;
-    }
-    const active = getActiveTab();
-    if (active) {
-      active.content = getContent();
-      active.editorState = getEditorState();
-    }
-    const dirtyTabs = tabs.filter((t) => t.dirty);
-    if (dirtyTabs.length === 0) return;
+// 關閉鈕與選單的「結束」共用。沒呼叫 preventDefault 就返回 = 不必問，由呼叫端直接關
+async function handleCloseRequest(event: { preventDefault: () => void }): Promise<void> {
+  if (closingWindow) {
     event.preventDefault();
-    closingWindow = true;
-    try {
-      if (await confirmCloseWindow(dirtyTabs)) await win.destroy();
-    } finally {
-      closingWindow = false;
-    }
-  });
+    return;
+  }
+  const active = getActiveTab();
+  if (active) {
+    active.content = getContent();
+    active.editorState = getEditorState();
+  }
+  const dirtyTabs = tabs.filter((t) => t.dirty);
+  if (dirtyTabs.length === 0) return;
+  event.preventDefault();
+  closingWindow = true;
+  try {
+    if (await confirmCloseWindow(dirtyTabs)) await getCurrentWindow().destroy();
+  } finally {
+    closingWindow = false;
+  }
+}
+
+// 只有一個視窗，destroy 之後 app 就會退出
+export async function requestQuit(): Promise<void> {
+  let prevented = false;
+  await handleCloseRequest({ preventDefault: () => { prevented = true; } });
+  if (!prevented) await getCurrentWindow().destroy();
+}
+
+export async function initFileModule(): Promise<void> {
+  await getCurrentWindow().onCloseRequested(handleCloseRequest);
   await updateTitle();
 }

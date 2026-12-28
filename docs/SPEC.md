@@ -187,6 +187,18 @@ interface RecentStore {
 | 自訂主題 CSS | `sanitize_theme_css` **偵測到外部資源參照就整份拒絕**（回傳空字串），不做就地清除——清除要求本函式對 CSS 的理解與瀏覽器 tokenizer 完全一致，任何落差都是繞過。前一版就地改寫被四種形式穿透（註解前綴 `@import`、`\75 rl()`、`\5c 75` 二階 escape、單斜線 `https:/host`），且改寫本身會破壞合法 CSS（`content: "\22"` 被解成裸引號後打亂字串邊界）。偵測在解碼視圖上做：移除註解 → escape 解到 fixpoint → 剔除 `data:` URI（SVG data: 免防但要剔除以免誤殺）。判斷失準只會偏向拒絕載入（fail-close）；Rust 端 19 個攻擊 payload 迴歸測試鎖定；被拒的檔不列入 `load_custom_themes` 的回傳清單，否則前端會切到一個沒有 CSS 的主題 |
 | Modal 焦點 | 掛 `aria-modal="true"` 的浮層必須真的關住焦點（`dialog-focus`）。宣告 modal 卻讓 Tab 走得出去，等於對輔助技術謊報：螢幕閱讀器照著把背景藏起來，鍵盤卻還站在那裡 |
 
+## 關閉與結束流程
+
+視窗關閉鈕與選單「結束 Plume」（`⌘Q`／`Ctrl+Q`）共用 `file.ts` 的同一段流程：
+
+- 有未存分頁：逐一詢問儲存或放棄。全部處理完才 `destroy()`；取消或存檔失敗就留在程式裡。
+- 沒有未存分頁：不詢問，直接結束。
+- 詢問途中再按一次關閉鈕或「結束」：忽略，不開第二組詢問。
+
+選單的「結束」是一般選單項目，**不可換回 Tauri 預設的 `{ item: "Quit" }`**——它在 macOS 走 `terminate:`、在 Windows 走 `PostQuitMessage`，都不會觸發 `onCloseRequested`。Plume 只有一個視窗，最後一個視窗 `destroy()` 之後 Tauri 就會結束程式，所以不需要另外的結束權限或 Rust command。
+
+**已知限制**：macOS 上從 Dock 結束、登出、關機仍不會詢問，未存內容會遺失。這些途徑要靠 `applicationShouldTerminate` 攔截，而底層的 tao 沒有實作（tao PR 1442 尚未合併，tauri issue 9198）。Windows 的登出、關機也一樣，tao 沒有處理 `WM_QUERYENDSESSION`。不以改寫 app delegate 之類的方式繞過，等上游支援。
+
 ## 錯誤處理標準
 
 | 情境 | 行為 | UX |

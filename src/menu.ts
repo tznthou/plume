@@ -31,6 +31,7 @@ export interface MenuCallbacks {
   onFontIncrease: () => void;
   onFontDecrease: () => void;
   onFontReset: () => void;
+  onQuit: () => void;
 }
 
 export interface MenuInit {
@@ -102,7 +103,8 @@ export async function initMenu(cb: MenuCallbacks, init: MenuInit): Promise<void>
       { item: "HideOthers" },
       { item: "ShowAll" },
       { item: "Separator" },
-      { item: "Quit" },
+      // 不用預設的 Quit：它直接結束程式，不觸發 onCloseRequested，未存內容會不問就消失
+      { text: t("menu.quit"), accelerator: "CmdOrCtrl+Q", action: () => cb.onQuit() },
     ],
   });
 

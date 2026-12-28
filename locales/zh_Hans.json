@@ -105,6 +105,7 @@
     "pathCollisionMessage": "“{path}”已在其他标签页打开，请先关闭该标签页或选择其他位置。"
   },
   "menu": {
+    "quit": "退出 Plume",
     "file": "文件",
     "new": "新建",
     "open": "打开…",
