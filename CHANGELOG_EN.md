@@ -6,12 +6,28 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 
 ## [Unreleased]
 
+### Changed
+
+- Saving over an existing file now needs room on the disk for a whole extra copy of the new content. The old way emptied the original first and then wrote, so on a nearly full disk some files could still just squeeze in; the same save may now fail with a "no space" error, and the original stays as it was
+
 ### Fixed
 
 - The list of approved Codex folders is now written to a temporary file in full and only then swapped in. If the app was force-quit or the disk filled up mid-write, it used to leave a half-written file behind, and on the next launch every Codex folder lost its approval
 - If the approved-folder list cannot be saved when you open or remove a Codex folder, you now get an error and the folder stays as it was. It used to fail silently: opening seemed to work this time, but after restarting the app the folder was still in the sidebar and listed no files
 - The language packs and theme templates seeded on first launch are now also written in full before they appear. An interrupted write used to leave a half-written file, and since the file then existed, it was never seeded again
 - When a custom theme did not set the panel color (`--bg-panel`), the elements that float over the content (the context menu, the export menu, toolbar button tooltips, the settings panel, the keyboard shortcuts panel and the "Exit Fullscreen" button) got a transparent background and overlapped the text beneath them. These elements now use the theme's background color (`--bg`) instead; a theme that does not set `--bg` either behaves as before. The built-in themes and the bundled theme templates all set `--bg-panel`, so they look the same as before
+- Pressing `⌘Q` or choosing "Quit Plume" from the menu now asks whether to save when there are unsaved changes, just like the window's close button; if the window is minimized, it is restored first. It used to quit right away, and unsaved text was lost
+- A failed save no longer empties the original file. The new content is now written in full to a temporary file, and only then is the system asked to swap it in, so if the disk is full or the write fails partway, the original stays as it was. The original used to be emptied first, so a failure at that point lost it. A few files can still only be written in place; see Known limitations below
+- After saving to a tab's own file fails, the tab is marked unsaved and closing it asks again. A tab without edits used to still look saved after a failed save, and could be closed without a question
+- Text typed while a save is in progress is no longer treated as saved. The tab stays unsaved; if you were closing the tab, closing the window or quitting at the time, that stops, and closing again asks again. That text used to disappear on close without a question
+- If a tab is closed from elsewhere while closing the window is asking about unsaved tabs one by one, it is now skipped. The app used to ask about it anyway, and choosing to save wrote another tab's content into its file
+- When the recent files list cannot be written to disk, opening, saving and closing are no longer interrupted. "Open Failed" used to appear even though the file could be read
+- In the Codex dropdown, "Switch Codex…" and "No Codex Yet" now follow the interface language. They used to be in Traditional Chinese whatever language you chose
+
+### Security
+
+- Five frontend packages are updated to versions that fix published security advisories; they turn Markdown into what you see, block malicious content and draw mermaid diagrams: dompurify 3.4.9 → 3.5.2 (GHSA-cmwh-pvxp-8882, GHSA-55q2-fjhq-7xh7, GHSA-c2j3-45gr-mqc4, GHSA-6688-9rhm-gjv2, GHSA-c6gr-qvv4-5v3f, GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr, GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j), markdown-it 14.2.0 → 14.4.1 (GHSA-r7fv-28h4-cvq7, GHSA-vfgh-jcmw-g37q, GHSA-gfr2-rv44-r23c, GHSA-253c-mchw-3w2r), linkify-it 5.0.1 → 5.0.5 (GHSA-v245-v573-v5vm), mermaid 11.15.0 → 11.17.2 (GHSA-c4c3-pg64-4m4v, GHSA-6x64-9x62-f2gx, GHSA-3rrr-jr9j-h3q3, GHSA-2v8p-3f2j-5mp7, GHSA-rhh3-jpg6-66xh), es-toolkit 1.47.1 → 1.54.0 (GHSA-mc5p-3gj7-h877). v0.17.1 ships the old versions
+- Two Rust dependencies are updated to versions that fix memory safety problems: anyhow 1.0.102 → 1.0.105 (RUSTSEC-2026-0190), tokio 1.52.3 → 1.54.2 (RUSTSEC-2026-0386). v0.17.1 ships the old versions
 
 ### Known limitations
 
@@ -19,6 +35,14 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 - On Windows, if antivirus software happens to hold the temporary file of the approved-folder list, opening or removing a Codex folder may show an error. This is inferred from the code and has not been tested on Windows
 - Seeding language packs and theme templates needs a file system with hard link support. The app folder lives on the system disk, so this rarely matters; on a drive without hard links, such as FAT or exFAT, seeding fails: the interface falls back to the app's built-in text, and the theme templates do not appear in the list
 - Apart from the floating elements above, places that use variables such as the panel, secondary text and border colors still have no value when a custom theme leaves those variables out: backgrounds show the color beneath them, text keeps the color of the element around it, and borders and dividers disappear or take the text color. There are deliberately no global defaults for them: global defaults would override the colors that some custom themes setting only a few variables get by inheritance, and make those themes harder to read than they are now
+- Quitting from the Dock, logging out or shutting down on macOS, and logging out or shutting down on Windows, still do not ask, and unsaved changes are lost. This has to wait for support in the underlying window library Plume uses
+- Some files cannot be saved by swapping the original, for example when the folder does not allow new files, the file may not be deleted, or another program has it open on Windows. These are written in place instead: the app first checks that there is enough room, but if the write fails partway, the original may still be damaged. If that happens, the error message tells you to save a copy first
+- Network drives have not been tested. Judging from public source code, if an SMB network drive on macOS wrongly reports that it is out of space, files that have to be written in place cannot be saved, and the original is untouched; NFS cannot report its free space, so those files are written in place as before
+- The new way of saving has only been through automated tests on Windows, and the question before quitting has not been run on Windows yet; neither has been tested there with the packaged app
+- Exporting HTML still empties the old file before writing. If exporting over an existing file fails, the old copy is damaged and has to be exported again
+- If the app is force-quit during a save, it may leave temporary files behind, with names like `plume-save` or `plume-unsaved-….md` on macOS and `.plume-save….tmp` on Windows. On Windows, if this happens in the middle of the swap, the original may be left under a name like `.plume-backup….tmp`. These files are not cleaned up or restored automatically
+- If a file has hard links (several file names sharing the same content), only the name you opened has the new content after saving; the other names keep the old content
+- On macOS, a file hidden with `chflags hidden` is no longer hidden after saving. Saving to an external disk leaves a hidden folder named `.TemporaryItems`, created by the system, at the root of that disk
 
 ## [0.17.1] - 2026-12-12
 
