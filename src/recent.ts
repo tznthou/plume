@@ -27,23 +27,24 @@ export async function getRecent(): Promise<RecentFile[]> {
   }
 }
 
+// 清單只是輔助功能：寫不進去就警告帶過，不能讓呼叫它的開檔、存檔、關閉流程中斷
+async function updateRecent(update: (files: RecentFile[]) => RecentFile[]): Promise<void> {
+  try {
+    const next = update(await getRecent());
+    const store = await getStore();
+    await store.set(KEY, next);
+    await store.save();
+  } catch (e) {
+    console.warn("recent list update failed:", e);
+  }
+}
+
 export async function addRecent(path: string): Promise<void> {
-  const current = await getRecent();
-  const next = [
-    { path, lastOpened: new Date().toISOString() },
-    ...current.filter((f) => f.path !== path),
-  ].slice(0, MAX_RECENT);
-  const store = await getStore();
-  await store.set(KEY, next);
-  await store.save();
+  await updateRecent((files) =>
+    [{ path, lastOpened: new Date().toISOString() }, ...files.filter((f) => f.path !== path)].slice(0, MAX_RECENT),
+  );
 }
 
 export async function removeRecent(path: string): Promise<void> {
-  const current = await getRecent();
-  const store = await getStore();
-  await store.set(
-    KEY,
-    current.filter((f) => f.path !== path),
-  );
-  await store.save();
+  await updateRecent((files) => files.filter((f) => f.path !== path));
 }

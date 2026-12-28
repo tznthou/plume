@@ -88,6 +88,7 @@
     "cancelLabel": "取消",
     "saveFailedTitle": "儲存失敗",
     "saveFailedMessage": "儲存失敗：{error}",
+    "saveFailedDamagedHint": "原檔可能已損壞，請先另存。",
     "openFailedTitle": "開啟失敗",
     "openFailedMessage": "無法開啟檔案：{error}",
     "copyFailedTitle": "複製失敗",

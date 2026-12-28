@@ -88,6 +88,7 @@
     "cancelLabel": "取消",
     "saveFailedTitle": "保存失败",
     "saveFailedMessage": "保存失败：{error}",
+    "saveFailedDamagedHint": "原文件可能已损坏，请先另存。",
     "openFailedTitle": "打开失败",
     "openFailedMessage": "无法打开文件：{error}",
     "copyFailedTitle": "复制失败",

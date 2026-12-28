@@ -102,6 +102,11 @@ export function markDirty(): void {
   notifyTabsChange();
 }
 
+// 前景分頁的最新內容在編輯器裡，tab.content 只有切走時才更新
+function currentContent(tab: Tab): string {
+  return tab.id === activeTabId ? getContent() : tab.content;
+}
+
 function saveCurrentTabState(): void {
   const current = getActiveTab();
   current.editorState = getEditorState();
@@ -119,7 +124,7 @@ function restoreTabEditorState(state: EditorState): void {
 }
 
 export async function selectTab(id: string): Promise<void> {
-  if (id === activeTabId) return;
+  if (id === activeTabId || !tabs.some((x) => x.id === id)) return;
   saveCurrentTabState();
 
   activeTabId = id;
@@ -152,7 +157,7 @@ export async function closeTab(id: string): Promise<boolean> {
     tabToClose.content = getContent();
   }
 
-  if (!(await confirmLoseChangesForTab(tabToClose))) return false;
+  if ((await confirmLoseChangesForTab(tabToClose)) === "cancelled") return false;
 
   // 未存檔 dialog 期間陣列可能已被其他關閉動作挪動，不信 await 之前取的 index
   const removeAt = tabs.findIndex((t) => t.id === id);
@@ -183,6 +188,8 @@ export async function closeTab(id: string): Promise<boolean> {
 }
 
 async function saveTab(tab: Tab): Promise<boolean> {
+  // 問要不要儲存的期間，分頁可能已從別處放棄並關掉
+  if (!tabs.includes(tab)) return false;
   if (tab.id === activeTabId) {
     tab.content = getContent();
   }
@@ -200,48 +207,71 @@ async function saveTab(tab: Tab): Promise<boolean> {
   }
 }
 
+// 檔案外掛先清空原檔再寫入，失敗時磁碟上的檔可能已不完整，分頁不能再當成已存
+function markWriteFailed(tab: Tab): void {
+  tab.dirty = true;
+  if (tab.id === activeTabId) {
+    // 不等標題更新，它失敗或卡住都不能擋住後面的錯誤訊息
+    updateTitle().catch((e) => console.warn("updateTitle failed in markWriteFailed:", e));
+  }
+  notifyTabsChange();
+}
+
 async function writeToPath(tab: Tab, path: string): Promise<boolean> {
+  // 選存檔位置的期間，分頁可能已被關掉
+  if (!tabs.includes(tab)) return false;
   const collision = tabs.find((x) => x.id !== tab.id && x.path === path);
   if (collision) {
     await message(t("dialogs.pathCollisionMessage", { path: baseName(path) }), { title: t("dialogs.pathCollisionTitle"), kind: "error" });
     return false;
   }
+  let damagedHint = "";
   try {
-    const contentToSave = tab.id === activeTabId ? getContent() : tab.content;
-    await writeTextFile(path, contentToSave);
+    const contentToSave = currentContent(tab);
+    try {
+      await writeTextFile(path, contentToSave);
+    } catch (e) {
+      if (path === tab.path) {
+        markWriteFailed(tab);
+        damagedHint = `\n\n${t("dialogs.saveFailedDamagedHint")}`;
+      }
+      throw e;
+    }
     try {
       await invoke("grant_scope", { path });
     } catch (e) {
       console.warn("grant_scope failed in writeToPath:", e);
     }
     tab.path = path;
-    tab.dirty = false;
-    if (tab.id === activeTabId) {
-      await updateTitle();
-      dirtyListener?.(false);
-    }
+    // 寫檔途中使用者仍能打字，寫進檔案的不一定是最新內容
+    tab.dirty = currentContent(tab) !== contentToSave;
+    if (tab.id === activeTabId) await updateTitle();
     notifyTabsChange();
     return true;
   } catch (e) {
-    await message(t("dialogs.saveFailedMessage", { error: String(e) }), { title: t("dialogs.saveFailedTitle"), kind: "error" });
+    await message(t("dialogs.saveFailedMessage", { error: String(e) }) + damagedHint, { title: t("dialogs.saveFailedTitle"), kind: "error" });
     return false;
   }
 }
 
-async function confirmLoseChangesForTab(tab: Tab): Promise<boolean> {
-  if (!tab.dirty) return true;
+type CloseDecision = "clean" | "discarded" | "cancelled";
+
+async function confirmLoseChangesForTab(tab: Tab): Promise<CloseDecision> {
+  if (!tab.dirty) return "clean";
   const wantSave = await ask(t("dialogs.unsavedChangesMessage", { file: fileNameForTab(tab) }), {
     title: t("dialogs.unsavedChangesTitle"),
     okLabel: t("dialogs.saveLabel"),
     cancelLabel: t("dialogs.dontSaveLabel"),
   });
-  if (wantSave) return saveTab(tab);
-  return ask(t("dialogs.discardChangesMessage"), {
+  // 存檔途中又被改就停下這次關閉，再關一次時重新問
+  if (wantSave) return (await saveTab(tab)) && !tab.dirty ? "clean" : "cancelled";
+  const discard = await ask(t("dialogs.discardChangesMessage"), {
     title: t("dialogs.discardChangesTitle"),
     kind: "warning",
     okLabel: t("dialogs.discardLabel"),
     cancelLabel: t("dialogs.cancelLabel"),
   });
+  return discard ? "discarded" : "cancelled";
 }
 
 export async function newFile(): Promise<void> {
@@ -501,9 +531,29 @@ export async function openExternal(path: string, kind: LoadKind = "open"): Promi
   }
 }
 
+// 逐一處理未存的分頁，回傳視窗能不能關
+async function confirmCloseWindow(dirtyTabs: Tab[]): Promise<boolean> {
+  const discarded = new Map<Tab, string>();
+  for (const tab of dirtyTabs) {
+    await selectTab(tab.id);
+    if (!tabs.includes(tab)) continue; // 問前面的分頁時已被關掉
+    const decision = await confirmLoseChangesForTab(tab);
+    if (decision === "cancelled") return false;
+    if (decision === "discarded") discarded.set(tab, currentContent(tab));
+  }
+  // 詢問期間任何分頁都可能又被改；只有放棄後內容沒再變的可以不存
+  return tabs.every((tab) => !tab.dirty || discarded.get(tab) === currentContent(tab));
+}
+
+let closingWindow = false;
+
 export async function initFileModule(): Promise<void> {
   const win = getCurrentWindow();
   await win.onCloseRequested(async (event) => {
+    if (closingWindow) {
+      event.preventDefault();
+      return;
+    }
     const active = getActiveTab();
     if (active) {
       active.content = getContent();
@@ -512,13 +562,12 @@ export async function initFileModule(): Promise<void> {
     const dirtyTabs = tabs.filter((t) => t.dirty);
     if (dirtyTabs.length === 0) return;
     event.preventDefault();
-    for (const tab of dirtyTabs) {
-      await selectTab(tab.id);
-      if (!(await confirmLoseChangesForTab(tab))) {
-        return;
-      }
+    closingWindow = true;
+    try {
+      if (await confirmCloseWindow(dirtyTabs)) await win.destroy();
+    } finally {
+      closingWindow = false;
     }
-    await win.destroy();
   });
   await updateTitle();
 }

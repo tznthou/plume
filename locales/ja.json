@@ -88,6 +88,7 @@
     "cancelLabel": "キャンセル",
     "saveFailedTitle": "保存に失敗しました",
     "saveFailedMessage": "保存に失敗しました：{error}",
+    "saveFailedDamagedHint": "元のファイルが破損している可能性があります。先に別名で保存してください。",
     "openFailedTitle": "開けませんでした",
     "openFailedMessage": "ファイルを開けません：{error}",
     "copyFailedTitle": "コピーに失敗しました",
