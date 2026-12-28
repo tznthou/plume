@@ -8,6 +8,7 @@
     "core:webview:allow-print",
     "core:window:allow-destroy",
     "core:window:allow-set-title",
+    "core:window:allow-unminimize",
     "dialog:allow-open",
     "dialog:allow-save",
     "dialog:allow-ask",

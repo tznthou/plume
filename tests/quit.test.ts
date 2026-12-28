@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EditorView } from "codemirror";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface Item { item?: unknown; text?: string; accelerator?: string; action?: (id: string) => void; items?: Item[] }
 interface CloseEvent { preventDefault: () => void }
@@ -15,6 +15,8 @@ const tauri = vi.hoisted(() => ({
   closeHandler: null as unknown,
   destroy: vi.fn(),
   close: vi.fn(),
+  isMinimized: vi.fn(),
+  unminimize: vi.fn(),
   ask: vi.fn(),
   message: vi.fn(),
   writeTextFile: vi.fn(),
@@ -37,6 +39,8 @@ vi.mock("@tauri-apps/api/window", () => ({
     onCloseRequested: async (handler: unknown) => { tauri.closeHandler = handler; },
     destroy: tauri.destroy,
     close: tauri.close,
+    isMinimized: tauri.isMinimized,
+    unminimize: tauri.unminimize,
   }),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => {} }) }));
@@ -125,7 +129,9 @@ beforeEach(() => {
   window.matchMedia ??= (() => ({ matches: false, addEventListener: () => {} })) as never;
   tauri.appMenu = null;
   tauri.closeHandler = null;
-  for (const mock of [tauri.destroy, tauri.close, tauri.ask, tauri.message, tauri.writeTextFile]) mock.mockReset();
+  for (const mock of [tauri.destroy, tauri.close, tauri.isMinimized, tauri.unminimize, tauri.ask, tauri.message, tauri.writeTextFile]) mock.mockReset();
+  tauri.isMinimized.mockResolvedValue(false);
+  tauri.unminimize.mockResolvedValue(undefined);
   asks = [];
   tauri.ask.mockImplementation((message: string) => new Promise<boolean>((resolve) => {
     asks.push({ message, answer: resolve });
@@ -228,5 +234,212 @@ describe.each([
 
     await answer(0, true);
     expect(tauri.destroy).toHaveBeenCalledOnce();
+  });
+});
+
+// 詢問是掛在主視窗上的 sheet，視窗縮在 Dock 裡時按鈕點了沒作用，所以要先還原、還原完才問
+describe.each([
+  ["menu quit", pressQuit],
+  ["close button", pressClose],
+])("leaving a minimized window through %s", (_name, leave) => {
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const never = () => new Promise<never>(() => {});
+  // flush() 的五輪 setTimeout 在假時鐘下每輪前進 1ms，推 0ms 會卡住
+  const settle = () => wait(10);
+
+  // 假時鐘只在載入完成後才開，之後的等待一律由測試推進。重複安裝會清掉已排的計時器
+  async function leaveOnFakeClock(press = leave) {
+    if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const pressed = press();
+    await settle();
+    await pressed;
+  }
+
+  async function answerOnFakeClock(index: number, value: boolean) {
+    const answered = answer(index, value);
+    await settle();
+    await answered;
+  }
+
+  // restoreMs 之後 isMinimized() 才變成 false；Infinity = 一直還原不了
+  function minimize(restoreMs: number) {
+    let minimized = true;
+    tauri.isMinimized.mockImplementation(async () => minimized);
+    tauri.unminimize.mockImplementation(async () => {
+      if (restoreMs !== Infinity) setTimeout(() => { minimized = false; }, restoreMs);
+    });
+  }
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("test_leave_minimized_restoresFirst_thenAsks", async () => {
+    await loadAppWithDirtyTabs("a", "b");
+    minimize(300);
+    await leaveOnFakeClock();
+
+    expect(tauri.unminimize).toHaveBeenCalledOnce();
+    await wait(250);
+    expect(asks, "還沒還原就問了").toHaveLength(0);
+    await wait(150);
+    expect(asks, "isMinimized 變 false 不保證動畫播完，要再緩一下").toHaveLength(0);
+    await wait(600);
+    expect(asks).toHaveLength(1);
+    expect(asks[0].message).toContain("a.md");
+
+    await answerOnFakeClock(0, true);
+    expect(asks[1].message).toContain("b.md");
+    await answerOnFakeClock(1, true);
+    expect(tauri.unminimize).toHaveBeenCalledOnce(); // 只在第一個詢問前還原
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("test_leave_quickRestore_asksBeforeLimit", async () => {
+    await loadAppWithDirtyTabs("a");
+    minimize(0);
+    await leaveOnFakeClock();
+    await wait(800);
+
+    expect(asks, "已經還原就不必等滿上限").toHaveLength(1);
+  });
+
+  it("test_leave_notMinimized_asksAtOnceWithoutRestoring", async () => {
+    await loadAppWithDirtyTabs("a");
+    await leaveOnFakeClock();
+
+    expect(tauri.isMinimized).toHaveBeenCalled();
+    expect(asks).toHaveLength(1);
+    expect(tauri.unminimize).not.toHaveBeenCalled();
+  });
+
+  it("test_leave_minimizedWithoutDirtyTabs_destroysWithoutRestoring", async () => {
+    const { file } = await loadApp();
+    await file.openRecent("/tmp/a.md");
+    minimize(300);
+    await leaveOnFakeClock();
+
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+    expect(tauri.unminimize).not.toHaveBeenCalled();
+    expect(asks).toHaveLength(0);
+  });
+
+  it.each<[string, () => void]>([
+    ["restore never completes", () => minimize(Infinity)],
+    ["isMinimized never answers", () => tauri.isMinimized.mockImplementation(never)],
+    ["isMinimized stops answering after restore", () => {
+      tauri.isMinimized.mockImplementation(never).mockResolvedValueOnce(true);
+    }],
+    ["unminimize never answers", () => { minimize(300); tauri.unminimize.mockImplementation(never); }],
+  ])("test_leave_%s_asksAtLimit", async (_case, arrange) => {
+    await loadAppWithDirtyTabs("a");
+    arrange();
+    await leaveOnFakeClock();
+
+    await wait(900);
+    expect(asks).toHaveLength(0);
+    expect(tauri.destroy).not.toHaveBeenCalled();
+    await wait(200);
+    expect(asks).toHaveLength(1);
+    expect(tauri.destroy).not.toHaveBeenCalled();
+
+    await answerOnFakeClock(0, true);
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, () => void]>([
+    ["isMinimized fails", () => tauri.isMinimized.mockRejectedValue(new Error("ipc failed"))],
+    ["unminimize fails", () => { minimize(300); tauri.unminimize.mockRejectedValue(new Error("ipc failed")); }],
+  ])("test_leave_%s_stillAsks", async (_case, arrange) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await loadAppWithDirtyTabs("a");
+    arrange();
+    await leaveOnFakeClock();
+    await wait(1100);
+
+    expect(asks).toHaveLength(1);
+    expect(tauri.destroy).not.toHaveBeenCalled();
+    await answerOnFakeClock(0, true);
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it("test_leave_lateMinimizedAnswer_doesNotRestoreWhileAsking", async () => {
+    await loadAppWithDirtyTabs("a");
+    let reply!: (value: boolean) => void;
+    tauri.isMinimized.mockImplementation(() => new Promise<boolean>((resolve) => { reply = resolve; }));
+    await leaveOnFakeClock();
+    await wait(1100);
+    expect(asks).toHaveLength(1);
+
+    reply(true);
+    await wait(1100);
+    expect(tauri.unminimize).not.toHaveBeenCalled();
+    expect(asks).toHaveLength(1);
+  });
+
+  it.each([
+    ["menu quit", pressQuit],
+    ["close button", pressClose],
+  ])("test_leave_thenAgainThrough_%s_whileRestoring_isIgnored", async (_second, leaveAgain) => {
+    await loadAppWithDirtyTabs("a");
+    minimize(300);
+    await leaveOnFakeClock();
+    await leaveOnFakeClock(leaveAgain);
+    expect(asks).toHaveLength(0);
+    await wait(3000);
+
+    expect(tauri.unminimize).toHaveBeenCalledOnce();
+    expect(asks).toHaveLength(1);
+    expect(tauri.destroy).not.toHaveBeenCalled();
+    await answerOnFakeClock(0, true);
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("test_leave_typingWhileRestoring_savesLatestContent", async () => {
+    await loadAppWithDirtyTabs("a");
+    minimize(300);
+    await leaveOnFakeClock();
+    type("a 等待時又改");
+    await wait(1100);
+    await answerOnFakeClock(0, true);
+
+    expect(tauri.writeTextFile.mock.calls).toEqual([["/tmp/a.md", "a 等待時又改"]]);
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("test_leave_cleanTabEditedWhileRestoring_isAskedToo", async () => {
+    const { file } = await loadAppWithDirtyTabs("a");
+    await file.openRecent("/tmp/b.md");
+    minimize(300);
+    await leaveOnFakeClock();
+    type("b 等待時才改");
+    await wait(1100);
+
+    await answerOnFakeClock(0, true);
+    expect(tauri.destroy).not.toHaveBeenCalled();
+    expect(asks, "等待期間才改的 b 沒問到").toHaveLength(2);
+    expect(asks[1].message).toContain("b.md");
+    await answerOnFakeClock(1, true);
+    expect(tauri.writeTextFile.mock.calls).toEqual([["/tmp/a.md", "a 改過"], ["/tmp/b.md", "b 等待時才改"]]);
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("test_leave_savedWhileRestoring_destroysWithoutAsking", async () => {
+    const { file } = await loadAppWithDirtyTabs("a");
+    minimize(300);
+    await leaveOnFakeClock();
+    await file.saveFile();
+    await wait(1100);
+
+    expect(asks).toHaveLength(0);
+    expect(tauri.destroy).toHaveBeenCalledOnce();
+  });
+});
+
+describe("window permissions", () => {
+  it("test_capability_allowsUnminimize_butNotClose", () => {
+    const capability = JSON.parse(readFileSync(join(process.cwd(), "src-tauri/capabilities/default.json"), "utf8"));
+    // 少了這條，還原會被 Tauri 拒絕而退回「照樣詢問」，畫面上看起來就像沒修
+    expect(capability.permissions).toContain("core:window:allow-unminimize");
+    expect(capability.permissions).not.toContain("core:window:allow-close");
   });
 });

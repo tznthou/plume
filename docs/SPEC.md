@@ -81,6 +81,7 @@ flowchart TB
 | 跨 session 路徑授權 | `plugin-persisted-scope` | （自動，無前端 API） |
 | 外開連結 | `plugin-opener` `openUrl()` | `opener:allow-open-url` |
 | 關閉攔截／視窗標題 | `onCloseRequested()` / `destroy()` / `setTitle()` | `core:window:allow-destroy`, `core:window:allow-set-title`（dirty 攔截確認後以 `destroy()` 關閉，避免 `close()` 重觸發事件） |
+| 詢問前還原縮小的視窗 | `isMinimized()` / `unminimize()` | `core:window:allow-unminimize`（`isMinimized()` 已含在 `core:default`。見「關閉與結束流程」） |
 | 外部路徑授權 fs scope | `invoke("grant_scope", { path })` | `allow-grant-scope`（自訂 command；驗證 .md/.markdown 副檔名後呼叫 `fs_scope().allow_file()`） |
 | 冷啟動檔案路徑取得 | `invoke("get_opened_urls")` | `allow-get-opened-urls`（自訂 command；回傳 OS 傳入的檔案路徑後清空暫存） |
 | 開冊資料夾選取與核准 | `invoke("pick_codex_root")` | `allow-pick-codex-root`（自訂 command；Rust 持有原生資料夾 dialog，canonical root 加入 approved-roots 白名單後回傳 `.md` 清單，**不開目錄 fs scope**） |
@@ -193,6 +194,7 @@ interface RecentStore {
 - 有未存分頁：逐一詢問儲存或放棄。全部處理完才 `destroy()`；取消或存檔失敗就留在程式裡。
 - 沒有未存分頁：不詢問，直接結束。
 - 詢問途中再按一次關閉鈕或「結束」：忽略，不開第二組詢問。
+- 視窗縮小時有未存分頁：先還原視窗，等它還原完才問第一個分頁——詢問是掛在主視窗上的 sheet，視窗縮著時按鈕點了沒作用。等待上限約 1 秒，逾時或還原失敗都照樣詢問；等待期間再按關閉鈕或「結束」一樣忽略，要問哪些分頁等還原後才決定。沒有未存分頁時不還原。
 
 選單的「結束」是一般選單項目，**不可換回 Tauri 預設的 `{ item: "Quit" }`**——它在 macOS 走 `terminate:`、在 Windows 走 `PostQuitMessage`，都不會觸發 `onCloseRequested`。Plume 只有一個視窗，最後一個視窗 `destroy()` 之後 Tauri 就會結束程式，所以不需要另外的結束權限或 Rust command。
 
