@@ -207,6 +207,16 @@ async function saveTab(tab: Tab): Promise<boolean> {
   }
 }
 
+// 檔案外掛先清空原檔再寫入，失敗時磁碟上的檔可能已不完整，分頁不能再當成已存
+function markWriteFailed(tab: Tab): void {
+  tab.dirty = true;
+  if (tab.id === activeTabId) {
+    // 不等標題更新，它失敗或卡住都不能擋住後面的錯誤訊息
+    updateTitle().catch((e) => console.warn("updateTitle failed in markWriteFailed:", e));
+  }
+  notifyTabsChange();
+}
+
 async function writeToPath(tab: Tab, path: string): Promise<boolean> {
   // 選存檔位置的期間，分頁可能已被關掉
   if (!tabs.includes(tab)) return false;
@@ -217,7 +227,12 @@ async function writeToPath(tab: Tab, path: string): Promise<boolean> {
   }
   try {
     const contentToSave = currentContent(tab);
-    await writeTextFile(path, contentToSave);
+    try {
+      await writeTextFile(path, contentToSave);
+    } catch (e) {
+      if (path === tab.path) markWriteFailed(tab);
+      throw e;
+    }
     try {
       await invoke("grant_scope", { path });
     } catch (e) {
