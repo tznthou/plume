@@ -953,6 +953,8 @@ struct SaveSteps<'a> {
     write: &'a dyn Fn(&mut std::fs::File, &[u8]) -> io::Result<()>,
     // 依序嘗試，前一個回「不支援」才換下一個。
     sync: &'a [SyncAttempt<'a>],
+    // 確認磁碟另外放得下這麼多 bytes，不動原檔的內容與長度。放不下才回空間不足。
+    ensure_room: &'a dyn Fn(&std::fs::File, &Path, u64) -> io::Result<()>,
     // 改變檔案長度。撐大時，FAT、exFAT 會當場配置空間，不夠就回錯。
     resize: &'a dyn Fn(&std::fs::File, u64) -> io::Result<()>,
     swap: &'a dyn Fn(&Staged, &Path) -> Result<(), SwapFailure>,
@@ -970,6 +972,7 @@ const SAVE_STEPS: SaveSteps<'static> = SaveSteps {
         #[cfg(target_os = "macos")]
         &native::plain_fsync,
     ],
+    ensure_room: &native::ensure_room,
     resize: &std::fs::File::set_len,
     swap: &native::swap,
     place: &native::place,
@@ -1037,6 +1040,10 @@ fn is_denied(e: &io::Error) -> bool {
     // 原檔刪不掉（ERROR_UNABLE_TO_REMOVE_REPLACED，文件保證兩個檔都還在原位）。
     e.kind() == io::ErrorKind::PermissionDenied
         || (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33 | 1175)))
+}
+
+fn is_no_space(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
 }
 
 fn is_unsupported(e: &io::Error) -> bool {
@@ -1214,8 +1221,17 @@ fn fill_new(
 }
 
 // 先清空再寫，中途失敗會毀掉原檔。只在系統不能換檔時使用，不然那些檔會變成存不了。
+//
+// 清空之前先確認放得下。只有確定空間不足才擋：查不出來（例如網路磁碟不支援）就照舊寫，不能讓
+// 原本存得了的檔變成存不了。確認之後空間仍可能被別的程式用掉，那時原檔還是會受損。
 fn overwrite_file(target: &Path, bytes: &[u8], steps: &SaveSteps) -> Result<(), SaveFailure> {
     let mut file = std::fs::OpenOptions::new().write(true).open(target)?;
+    if !bytes.is_empty() {
+        match (steps.ensure_room)(&file, target, bytes.len() as u64) {
+            Err(e) if is_no_space(&e) => return Err(e.into()),
+            _ => {}
+        }
+    }
     file.set_len(0)?;
     (steps.write)(&mut file, bytes)
         .map_err(|error| SaveFailure { error, original_damaged: true })
@@ -1261,11 +1277,8 @@ fn overwrite_in_place(target: &Path, bytes: &[u8], steps: &SaveSteps) -> Result<
             let restored = (steps.resize)(&file, old_len).is_ok()
                 && file.metadata().is_ok_and(|meta| meta.len() == old_len);
             // 空間不足以外的錯誤（例如 I/O）不能保證原本的內容還讀得出來。
-            let no_space = matches!(
-                error.kind(),
-                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
-            );
-            return Err(SaveFailure { error, original_damaged: !(no_space && restored) });
+            let intact = is_no_space(&error) && restored;
+            return Err(SaveFailure { error, original_damaged: !intact });
         }
     }
     // 確定原檔也寫到磁碟上了，才算成功。
@@ -1495,6 +1508,18 @@ fn is_query_refused(e: &io::Error) -> bool {
     e.raw_os_error().is_some_and(|code| CODES.contains(&code))
 }
 
+// 系統回報的可用空間夠不夠。總容量是 0 等於沒有回答（有些網路或虛擬磁碟會這樣），不能當成滿了。
+#[cfg(any(windows, test))]
+fn check_free_space(available: u64, total: u64, needed: u64) -> io::Result<()> {
+    if total == 0 {
+        Err(io::ErrorKind::Unsupported.into())
+    } else if available < needed {
+        Err(io::ErrorKind::StorageFull.into())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
@@ -1651,6 +1676,28 @@ mod native {
                 format!("no space left to keep the extended attribute {name:?}"),
             )),
         }
+    }
+
+    // 真的向磁碟要一次空間：可用空間的數字不可靠（APFS 有可清除空間與快照），用 ftruncate 撐大
+    // 在 APFS 也一律成功。要不到時檔案完全沒變。
+    //
+    // 要到的空間不必另外放掉：呼叫端接著清空檔案就會一起釋放；原檔本來就是空的時候清空不會釋放
+    // （實測 APFS），但剛好由新內容用掉。
+    pub fn ensure_room(file: &File, _target: &Path, len: u64) -> io::Result<()> {
+        let mut request = libc::fstore_t {
+            // 一定要全部要到才算。不給的話，空間不足時會先拿走剩下的。
+            fst_flags: libc::F_ALLOCATEALL,
+            fst_posmode: libc::F_PEOFPOSMODE,
+            fst_offset: 0,
+            fst_length: len.try_into().map_err(io::Error::other)?,
+            fst_bytesalloc: 0,
+        };
+        // SAFETY：fd 在呼叫期間開著；request 是 F_PREALLOCATE 要求的型別，呼叫期間有效。
+        let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut request) };
+        if result == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     // 先問大小再讀。兩次之間變大就重來。
@@ -1860,8 +1907,8 @@ mod native {
     };
     use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FileDispositionInfo, GetVolumeInformationByHandleW, MoveFileExW, ReplaceFileW,
-        SetFileInformationByHandle, CREATE_NEW, DELETE, FILE_ATTRIBUTE_NORMAL,
+        CreateFileW, FileDispositionInfo, GetDiskFreeSpaceExW, GetVolumeInformationByHandleW,
+        MoveFileExW, ReplaceFileW, SetFileInformationByHandle, CREATE_NEW, DELETE, FILE_ATTRIBUTE_NORMAL,
         FILE_DISPOSITION_INFO, FILE_SHARE_READ, READ_CONTROL,
     };
     use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
@@ -1945,6 +1992,20 @@ mod native {
             )
         });
         ensure_private(queried.map(|()| flags & FILE_PERSISTENT_ACLS != 0), || dacl(file))
+    }
+
+    // 只查詢，不碰原檔：用 FileAllocationInfo 預訂空間的話，設得比檔案短會直接截斷它。
+    // 查到的是這個使用者能用的空間，有配額時已經算進去。
+    pub fn ensure_room(_file: &File, target: &Path, len: u64) -> io::Result<()> {
+        let folder = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        // 文件要求 UNC 路徑以反斜線結尾。join("") 只在還沒有的時候補上。
+        let folder = wide(folder.join("").as_os_str());
+        let (mut available, mut total) = (0, 0);
+        // SAFETY：folder 以 NUL 結尾、呼叫期間有效；不需要的輸出依文件給 NULL。
+        check(unsafe {
+            GetDiskFreeSpaceExW(folder.as_ptr(), &mut available, &mut total, null_mut())
+        })?;
+        check_free_space(available, total, len)
     }
 
     // 檔案目前的 DACL，SDDL 寫法。
@@ -2066,6 +2127,10 @@ mod native {
 
     pub fn carry_attributes(_from: &Path, _file: &File) -> io::Result<()> {
         Ok(())
+    }
+
+    pub fn ensure_room(_file: &File, _target: &Path, _len: u64) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub fn place(from: &Path, to: &Path) -> io::Result<()> {
@@ -2971,6 +3036,122 @@ mod tests {
         let json = serde_json::to_value(SaveError { message: "m".into(), original_damaged: true });
         assert_eq!(json.unwrap(), serde_json::json!({ "message": "m", "originalDamaged": true }));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn swap_refused(_: &Staged, _: &Path) -> Result<(), SwapFailure> {
+        Err(refused(io::ErrorKind::PermissionDenied))
+    }
+
+    // 直接寫入會先清空原檔，所以清空之前要確認放得下。只有確定空間不足才擋，查不出來就照舊寫。
+    #[test]
+    fn save_checks_for_room_before_emptying_the_original() {
+        use io::ErrorKind;
+        let (base, note) = dir_with_note("save_checks_for_room_before_emptying_the_original");
+        let modified = || std::fs::metadata(&note).unwrap().modified().unwrap();
+        let cases = [
+            (Some(ErrorKind::StorageFull), false),
+            (Some(ErrorKind::QuotaExceeded), false),
+            (Some(ErrorKind::Unsupported), true),
+            (Some(ErrorKind::PermissionDenied), true),
+            (Some(ErrorKind::InvalidInput), true),
+            (Some(ErrorKind::Other), true),
+            (None, true),
+        ];
+        for (answer, saved) in cases {
+            std::fs::write(&note, OLD_NOTE).unwrap();
+            let before = modified();
+            let asked = std::cell::Cell::new(0);
+            let ensure_room = |file: &std::fs::File, target: &Path, len: u64| {
+                asked.set(asked.get() + 1);
+                assert_eq!(read(&note), OLD_NOTE, "{answer:?}: 還沒確認就動了原檔");
+                assert_eq!(file.metadata().unwrap().len(), OLD_NOTE.len() as u64);
+                assert_eq!((target, len), (note.as_path(), NEW_NOTE.len() as u64));
+                answer.map_or(Ok(()), |kind| Err(kind.into()))
+            };
+            let steps = SaveSteps { ensure_room: &ensure_room, swap: &swap_refused, ..STEPS };
+            let result = save(&note, &steps);
+            assert_eq!(asked.get(), 1, "{answer:?}");
+            if saved {
+                result.unwrap_or_else(|e| panic!("{answer:?}: 原本存得了的檔變成存不了: {e:?}"));
+                assert_eq!(read(&note), NEW_NOTE);
+            } else {
+                let failure = result.expect_err("空間不足應回 Err");
+                assert_eq!(Some(failure.error.kind()), answer);
+                assert!(!failure.original_damaged, "{answer:?}: 原檔沒動卻說可能損壞");
+                assert_eq!(read(&note), OLD_NOTE, "{answer:?}: 原檔被改動");
+                assert_eq!(modified(), before, "{answer:?}: 修改時間變了");
+            }
+            assert_eq!(list_file_names(&base), ["note.md"], "{answer:?}: 有殘留");
+        }
+
+        // 存成空的不需要空間，磁碟全滿也要存得了。
+        let full = |_: &std::fs::File, _: &Path, _: u64| Err(ErrorKind::StorageFull.into());
+        let steps = SaveSteps { ensure_room: &full, swap: &swap_refused, ..STEPS };
+        save_file(&note, b"", &steps).expect("存成空檔不該被擋");
+        assert_eq!(read(&note), "");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 真的去問系統。1 PB 沒有磁碟放得下。
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn asking_for_room_never_changes_the_file() {
+        let (base, note) = dir_with_note("asking_for_room_never_changes_the_file");
+        // Windows 上會帶 \\?\ 前綴，跟真正存檔時一樣。
+        let target = resolve_save_target(&note).unwrap().path;
+        let file = std::fs::OpenOptions::new().write(true).open(&target).unwrap();
+        for (len, enough) in [(1 << 50, false), (NEW_NOTE.len() as u64, true)] {
+            let before = file.metadata().unwrap();
+            let result = (SAVE_STEPS.ensure_room)(&file, &target, len);
+            if enough {
+                result.expect("放得下卻說不行");
+            } else {
+                let error = result.expect_err("放不下卻說可以");
+                assert!(is_no_space(&error), "應是空間不足: {error:?}");
+                let after = file.metadata().unwrap();
+                assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    assert_eq!(after.blocks(), before.blocks(), "留下預訂的空間");
+                }
+            }
+            assert_eq!(file.metadata().unwrap().len(), OLD_NOTE.len() as u64, "{len}: 長度變了");
+            assert_eq!(read(&note), OLD_NOTE, "{len}: 內容變了");
+        }
+        drop(file);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 為了確認而預訂的空間，存完不能還占著。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saving_in_place_does_not_keep_reserved_space() {
+        use std::os::unix::fs::MetadataExt;
+        let (base, note) = dir_with_note("saving_in_place_does_not_keep_reserved_space");
+        let new = vec![b'n'; 300_000];
+        let normal = base.join("normal.md");
+        std::fs::write(&normal, &new).unwrap();
+        let expected = std::fs::metadata(&normal).unwrap().blocks();
+        for old_len in [0, 1000, 300_000, 900_000] {
+            std::fs::write(&note, vec![b'o'; old_len]).unwrap();
+            save_file(&note, &new, &SaveSteps { swap: &swap_refused, ..STEPS }).unwrap();
+            assert!(std::fs::read(&note).unwrap() == new, "原檔 {old_len} bytes: 內容不對");
+            let blocks = std::fs::metadata(&note).unwrap().blocks();
+            assert_eq!(blocks, expected, "原檔 {old_len} bytes: 占用的空間不對");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn free_space_counts_only_when_the_disk_reports_a_size() {
+        let kind = |available, total, needed| {
+            check_free_space(available, total, needed).map_err(|e| e.kind())
+        };
+        assert_eq!(kind(10, 100, 10), Ok(()));
+        assert_eq!(kind(9, 100, 10), Err(io::ErrorKind::StorageFull));
+        assert_eq!(kind(0, 100, 1), Err(io::ErrorKind::StorageFull));
+        assert_eq!(kind(0, 0, 1), Err(io::ErrorKind::Unsupported), "沒有回答卻當成滿了");
     }
 
     // 換到一半失敗，原檔跑到別的名字：放回去，而且不能再退回直接寫入。
