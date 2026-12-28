@@ -47,7 +47,6 @@ function makeTheme(id: string): CustomTheme {
     id,
     name: `Theme ${id}`,
     cssContent: `html[data-theme="${id}"] { --bg: #000; }`,
-    filePath: `/themes/${id}.css`,
   };
 }
 
@@ -90,7 +89,6 @@ describe("theme", () => {
       id: "emerald-forest",
       name: "翠綠森林 (Emerald Forest)",
       cssContent: 'html[data-theme="emerald-forest"] { --bg: #0d1b1e; }',
-      filePath: "/path/to/emerald-forest.css",
     };
 
     theme.injectCustomThemeStyles([custom]);

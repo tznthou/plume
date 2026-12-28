@@ -156,7 +156,6 @@ interface CustomTheme {
   id: string;              // 檔名去副檔名
   name: string;            // CSS 註解 /* Theme Name: X */ 解析，缺則用 id
   cssContent: string;      // 已過 sanitize_theme_css；偵測到外連的檔不會出現在清單裡
-  filePath: string;
 }
 
 // recent.json — plugin-store 持久化（app data 目錄）
