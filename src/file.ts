@@ -230,12 +230,16 @@ async function writeToPath(tab: Tab, path: string): Promise<boolean> {
     await message(t("dialogs.pathCollisionMessage", { path: baseName(path) }), { title: t("dialogs.pathCollisionTitle"), kind: "error" });
     return false;
   }
+  let damagedHint = "";
   try {
     const contentToSave = currentContent(tab);
     try {
       await writeMarkdown(path, contentToSave);
     } catch (e) {
-      if (path === tab.path) markWriteFailed(tab);
+      if (path === tab.path) {
+        markWriteFailed(tab);
+        damagedHint = `\n\n${t("dialogs.saveFailedDamagedHint")}`;
+      }
       throw e;
     }
     try {
@@ -250,7 +254,7 @@ async function writeToPath(tab: Tab, path: string): Promise<boolean> {
     notifyTabsChange();
     return true;
   } catch (e) {
-    await message(t("dialogs.saveFailedMessage", { error: String(e) }), { title: t("dialogs.saveFailedTitle"), kind: "error" });
+    await message(t("dialogs.saveFailedMessage", { error: String(e) }) + damagedHint, { title: t("dialogs.saveFailedTitle"), kind: "error" });
     return false;
   }
 }

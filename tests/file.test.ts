@@ -37,7 +37,11 @@ const coreMocks = vi.hoisted(() => ({
 const saveMocks = vi.hoisted(() => ({
   write: vi.fn(),
 }));
+const storeMocks = vi.hoisted(() => ({
+  load: vi.fn(),
+}));
 
+vi.mock("@tauri-apps/plugin-store", () => storeMocks);
 vi.mock("@tauri-apps/plugin-dialog", () => dialogMocks);
 vi.mock("@tauri-apps/plugin-fs", () => fsMocks);
 vi.mock("@tauri-apps/api/window", () => ({
@@ -670,24 +674,23 @@ describe("edits and tab changes while saving or closing", () => {
       const tabsSpy = vi.fn();
       file.onDirtyChange(dirtySpy);
       file.onTabsChange(() => tabsSpy(a.dirty));
-      const shown = defer();
-      dialogMocks.message.mockReturnValueOnce(shown.promise);
       recentMocks.addRecent.mockClear();
       diskFull();
+      // 在訊息跳出的當下拍照：事後才檢查的話，先跳訊息再標未存也會過
+      const atMessage: unknown[] = [];
+      dialogMocks.message.mockImplementation(async () => {
+        atMessage.push({
+          dirty: a.dirty,
+          title: windowMocks.setTitle.mock.lastCall,
+          indicator: dirtySpy.mock.lastCall,
+          tabBar: tabsSpy.mock.lastCall,
+        });
+      });
 
-      const saving = file.saveFile();
-      await flush();
+      expect(await file.saveFile()).toBe(false);
 
-      // 錯誤訊息還開著，未存狀態就要生效
-      expect(dialogMocks.message).toHaveBeenCalledOnce();
+      expect(atMessage).toEqual([{ dirty: true, title: ["a.md ●"], indicator: [true], tabBar: [true] }]);
       expect(a).toMatchObject({ path: "/tmp/a.md", dirty: true });
-      expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md ●");
-      expect(dirtySpy).toHaveBeenLastCalledWith(true);
-      expect(tabsSpy).toHaveBeenLastCalledWith(true);
-
-      shown.resolve();
-      expect(await saving).toBe(false);
-      expect(dialogMocks.message).toHaveBeenCalledOnce();
       expect(recentMocks.addRecent).not.toHaveBeenCalled();
     });
 
@@ -717,18 +720,21 @@ describe("edits and tab changes while saving or closing", () => {
       expect(await file.saveFile()).toBe(false);
 
       expect(a.dirty).toBe(true);
+      expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md ●"); // 真的試過更新標題
       expect(dialogMocks.message).toHaveBeenCalledOnce();
       expect(dialogMocks.message.mock.calls[0][0]).toContain("disk full");
     });
 
     it("test_saveFails_titleUpdateNeverFinishes_stillShowsMessage", async () => {
-      const { file } = await openTabs("a");
+      const { file, tabs: [a] } = await openTabs("a");
       diskFull();
       windowMocks.setTitle.mockReturnValueOnce(defer().promise);
 
       const saving = file.saveFile();
       await flush();
 
+      expect(a.dirty).toBe(true);
+      expect(windowMocks.setTitle).toHaveBeenLastCalledWith("a.md ●"); // 真的試過更新標題
       expect(dialogMocks.message).toHaveBeenCalledOnce();
       expect(await saving).toBe(false);
     });
@@ -742,7 +748,9 @@ describe("edits and tab changes while saving or closing", () => {
       const saving = file.saveFile();
       await file.selectTab(b.id);
       const dirtySpy = vi.fn();
+      const tabsSpy = vi.fn();
       file.onDirtyChange(dirtySpy);
+      file.onTabsChange(() => tabsSpy(a.dirty));
       windowMocks.setTitle.mockClear();
       write.resolve();
 
@@ -751,6 +759,7 @@ describe("edits and tab changes while saving or closing", () => {
       expect(b.dirty).toBe(false);
       expect(windowMocks.setTitle).not.toHaveBeenCalled();
       expect(dirtySpy).not.toHaveBeenCalled();
+      expect(tabsSpy.mock.calls).toEqual([[true]]); // 背景分頁的未存標記靠這次通知重繪
     });
 
     it("test_saveAsFails_otherPath_keepsDirtyStateAsIs", async () => {
@@ -769,6 +778,19 @@ describe("edits and tab changes while saving or closing", () => {
       expect(recentMocks.addRecent).not.toHaveBeenCalled();
     });
 
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_blankUntitled_staysClean", async (action) => {
+      const file = await loadFileModule();
+      const [tab] = file.getTabs();
+      dialogMocks.save.mockResolvedValue("/tmp/new.md");
+      diskFull();
+
+      expect(await file[action]()).toBe(false);
+
+      expect(dialogMocks.message).toHaveBeenCalledOnce();
+      expect(tab).toMatchObject({ path: null, dirty: false }); // 沒有原檔可弄壞，也沒有內容可丟
+      expect(windowMocks.setTitle).not.toHaveBeenCalled();
+    });
+
     it("test_saveAsFails_ownPath_becomesDirty", async () => {
       const { file, tabs: [a] } = await openTabs("a");
       dialogMocks.save.mockResolvedValue("/tmp/a.md");
@@ -776,6 +798,58 @@ describe("edits and tab changes while saving or closing", () => {
 
       expect(await file.saveAs()).toBe(false);
       expect(a.dirty).toBe(true);
+    });
+
+    const shownMessages = () => dialogMocks.message.mock.calls.map(([text]) => text);
+    const HINT = "原檔可能已損壞，請先另存。";
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_ownPath_messageWarnsFileMayBeDamaged", async (action) => {
+      const { file } = await openTabs("a");
+      dialogMocks.save.mockResolvedValue("/tmp/a.md");
+      diskFull();
+
+      expect(await file[action]()).toBe(false);
+      expect(shownMessages()).toEqual([`儲存失敗：Error: disk full\n\n${HINT}`]);
+    });
+
+    // 原檔沒被動到，或檔案其實已經寫好：叫人另存只會嚇到人
+    it("test_saveAsFails_otherPath_messageHasNoDamageHint", async () => {
+      const { file } = await openTabs("a");
+      dialogMocks.save.mockResolvedValue("/tmp/copy.md");
+      diskFull();
+
+      expect(await file.saveAs()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：Error: disk full"]);
+    });
+
+    it.each(["saveFile", "saveAs"] as const)("test_%sFails_untitled_messageHasNoDamageHint", async (action) => {
+      const file = await loadFileModule();
+      type(file, "新文件");
+      dialogMocks.save.mockResolvedValue("/tmp/new.md");
+      diskFull();
+
+      expect(await file[action]()).toBe(false);
+      expect(shownMessages()).toEqual(["儲存失敗：Error: disk full"]);
+    });
+
+    it("test_save_writtenButTitleUpdateFails_messageHasNoDamageHint", async () => {
+      const { file } = await openTabs("a");
+      windowMocks.setTitle.mockRejectedValueOnce(new Error("title failed"));
+
+      await file.saveFile();
+      expect(written()).toHaveLength(1);
+      expect(shownMessages()).toEqual(["儲存失敗：Error: title failed"]);
+    });
+
+    it("test_saveAs_pathCollision_messageHasNoDamageHint", async () => {
+      const { file } = await openTabs("a", "b");
+      dialogMocks.save.mockResolvedValue("/tmp/a.md"); // 前景是 b
+
+      expect(await file.saveAs()).toBe(false);
+      expect(written()).toEqual([]);
+      expect(shownMessages()).toHaveLength(1);
+      expect(shownMessages()[0]).toContain("a.md");
+      expect(shownMessages()[0]).not.toContain(HINT);
     });
 
     it("test_saveSucceeds_afterFailure_clearsDirty", async () => {
@@ -1076,6 +1150,109 @@ describe("edits and tab changes while saving or closing", () => {
       await answer(2, true);
       expect(await last.done).toBeNull();
       expect(windowMocks.destroy).toHaveBeenCalledOnce();
+    });
+  });
+
+  // 走真的 recent.ts，只讓底下的 plugin-store 失敗
+  describe.each([
+    ["load", () => storeMocks.load.mockRejectedValue(new Error("store broken"))],
+    ["set", () => storeMocks.load.mockResolvedValue({
+      get: async () => [], set: async () => { throw new Error("store broken"); }, save: async () => {},
+    })],
+    ["save", () => storeMocks.load.mockResolvedValue({
+      get: async () => [], set: async () => {}, save: async () => { throw new Error("store broken"); },
+    })],
+  ])("recent list %s fails", (_stage, breakStore) => {
+    let warn: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      vi.doUnmock("../src/recent");
+      breakStore();
+      warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.doMock("../src/recent", () => recentMocks);
+      storeMocks.load.mockReset();
+      warn.mockRestore();
+    });
+
+    function expectOnlyWarned() {
+      expect(dialogMocks.message).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledOnce();
+    }
+
+    async function openUntitled() {
+      const file = await loadFileModule();
+      type(file, "新文件");
+      dialogMocks.save.mockResolvedValue("/tmp/new.md");
+      return { file, tab: file.getActiveTab() };
+    }
+
+    it("test_recentBroken_save_succeeds", async () => {
+      const { file, tab } = await openUntitled();
+      expect(await file.saveFile()).toBe(true);
+      expect(tab).toMatchObject({ path: "/tmp/new.md", dirty: false });
+      expectOnlyWarned();
+    });
+
+    it("test_recentBroken_saveAs_succeedsAndNotifies", async () => {
+      const { file, tab } = await openUntitled();
+      const tabsSpy = vi.fn();
+      file.onTabsChange(tabsSpy);
+      expect(await file.saveAs()).toBe(true);
+      expect(tab).toMatchObject({ path: "/tmp/new.md", dirty: false });
+      expect(tabsSpy).toHaveBeenCalledTimes(2); // 寫檔後一次、記錄清單後一次，與正常時相同
+      expectOnlyWarned();
+    });
+
+    it("test_recentBroken_closeTab_closes", async () => {
+      const { file, tab } = await openUntitled();
+      const closing = file.closeTab(tab.id);
+      await answer(0, true);
+      expect(await closing).toBe(true);
+      expect(file.getTabs()).not.toContain(tab);
+      expectOnlyWarned();
+    });
+
+    it("test_recentBroken_windowClose_destroys", async () => {
+      const { file } = await openUntitled();
+      const close = await windowCloser(file);
+      const { done } = await close();
+      await answer(0, true);
+      expect(await done).toBeNull();
+      expect(windowMocks.destroy).toHaveBeenCalledOnce();
+      expectOnlyWarned();
+    });
+
+    it("test_recentBroken_open_loadsAndNotifies", async () => {
+      const file = await loadFileModule();
+      const loadSpy = vi.fn();
+      const tabsSpy = vi.fn();
+      file.onLoad(loadSpy);
+      file.onTabsChange(tabsSpy);
+
+      // 第一個檔載進空白分頁、第二個開新分頁，兩條路徑都要走完
+      for (const [i, path] of ["/tmp/a.md", "/tmp/b.md"].entries()) {
+        warn.mockClear();
+        await file.openRecent(path);
+        expect(file.getActiveTab().path).toBe(path);
+        expect(file.getTabs()).toHaveLength(i + 1);
+        expect(loadSpy.mock.calls).toEqual(Array(i + 1).fill(["open"]));
+        expect(tabsSpy).toHaveBeenCalledTimes(i + 1);
+        expectOnlyWarned();
+      }
+    });
+
+    it("test_recentBroken_openUnreadableFile_showsOpenErrorOnce", async () => {
+      const file = await loadFileModule();
+      fsMocks.readTextFile.mockRejectedValue(new Error("ENOENT"));
+
+      await expect(file.openRecent("/tmp/gone.md")).resolves.toBeUndefined();
+
+      expect(dialogMocks.message).toHaveBeenCalledOnce();
+      expect(dialogMocks.message.mock.calls[0][0]).toContain("ENOENT");
+      expect(warn).toHaveBeenCalledOnce();
     });
   });
 });

@@ -1,6 +1,7 @@
 // <html lang> 是螢幕閱讀器挑發音語音的依據。index.html 寫死 zh-Hant，
 // 切語言時若不同步就會用中文語音念英文介面——這組測試守住那個同步。
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 
 const storeMocks = vi.hoisted(() => ({
   fakeStore: {
@@ -57,5 +58,23 @@ describe("i18n html lang", () => {
     i18n.updateDOMTranslations();
 
     expect(document.documentElement.lang).toBe("zh-Hant");
+  });
+});
+
+// 磁碟上已有的語言檔不會被覆寫（Rust 端只補缺少的檔），之後新增的鍵不會出現在裡面
+describe("i18n outdated disk locale", () => {
+  it.each([
+    ["zh_Hant", "原檔可能已損壞，請先另存。"],
+    ["zh_Hans", "原文件可能已损坏，请先另存。"],
+    ["en", "The original file may be damaged. Use Save As to save a copy first."],
+    ["ja", "元のファイルが破損している可能性があります。先に別名で保存してください。"],
+  ])("test_i18n_diskLocaleMissingNewKey_%s_usesBuiltin", async (lang, expected) => {
+    vi.mocked(invoke).mockResolvedValueOnce({ [lang]: { dialogs: { saveFailedMessage: "舊檔：{error}" } } });
+    const i18n = await loadI18n();
+    await i18n.initI18n();
+    await i18n.setLanguage(lang);
+
+    expect(i18n.t("dialogs.saveFailedMessage", { error: "x" })).toBe("舊檔：x"); // 舊語言檔確實有載入
+    expect(i18n.t("dialogs.saveFailedDamagedHint")).toBe(expected);
   });
 });
