@@ -81,7 +81,7 @@ flowchart TB
 | 最近檔案持久化 | `plugin-store` | `store:default` |
 | 跨 session 路徑授權 | `plugin-persisted-scope` | （自動，無前端 API） |
 | 外開連結 | `plugin-opener` `openUrl()` | `opener:allow-open-url` |
-| 關閉攔截／視窗標題 | `onCloseRequested()` / `destroy()` / `setTitle()` | `core:window:allow-close`, `core:window:allow-destroy`, `core:window:allow-set-title`（dirty 攔截確認後以 `destroy()` 關閉，避免 `close()` 重觸發事件） |
+| 關閉攔截／視窗標題 | `onCloseRequested()` / `destroy()` / `setTitle()` | `core:window:allow-destroy`, `core:window:allow-set-title`（dirty 攔截確認後以 `destroy()` 關閉，避免 `close()` 重觸發事件） |
 | 外部路徑授權 fs scope | `invoke("grant_scope", { path })` | `allow-grant-scope`（自訂 command；驗證 .md/.markdown 副檔名後呼叫 `fs_scope().allow_file()`） |
 | 冷啟動檔案路徑取得 | `invoke("get_opened_urls")` | `allow-get-opened-urls`（自訂 command；回傳 OS 傳入的檔案路徑後清空暫存） |
 | 開冊資料夾選取與核准 | `invoke("pick_codex_root")` | `allow-pick-codex-root`（自訂 command；Rust 持有原生資料夾 dialog，canonical root 加入 approved-roots 白名單後回傳 `.md` 清單，**不開目錄 fs scope**） |
@@ -187,7 +187,6 @@ interface CustomTheme {
   id: string;              // 檔名去副檔名
   name: string;            // CSS 註解 /* Theme Name: X */ 解析，缺則用 id
   cssContent: string;      // 已過 sanitize_theme_css；偵測到外連的檔不會出現在清單裡
-  filePath: string;
 }
 
 // recent.json — plugin-store 持久化（app data 目錄）

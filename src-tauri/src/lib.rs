@@ -305,7 +305,6 @@ pub struct CustomTheme {
     pub id: String,
     pub name: String,
     pub css_content: String,
-    pub file_path: String,
 }
 
 // 自訂主題 CSS 的外連防線：偵測到任何外部資源參照就整份拒絕（回傳空字串），
@@ -715,7 +714,6 @@ fn scan_custom_themes(themes_dir: &std::path::Path) -> Vec<CustomTheme> {
                             id: id.to_string(),
                             name,
                             css_content: sanitize_theme_css(&raw_css),
-                            file_path: path.to_string_lossy().into_owned(),
                         });
                     }
                 }
