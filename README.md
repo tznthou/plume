@@ -92,7 +92,7 @@ flowchart LR
     end
     subgraph Rust["Rust 核心（src-tauri）"]
         Plugins["官方 Plugins<br/>dialog / fs / store<br/>persisted-scope / opener"]
-        Commands["自訂 Commands<br/>grant_scope / get_opened_urls<br/>list_codex_files / pick_codex_root<br/>load_locales / open_locales_dir<br/>delete_codex_folder<br/>load_custom_themes / open_themes_dir<br/>import_theme_file<br/>copy_builtin_theme_template"]
+        Commands["自訂 Commands<br/>grant_scope / get_opened_urls<br/>save_markdown_file<br/>list_codex_files / pick_codex_root<br/>load_locales / open_locales_dir<br/>delete_codex_folder<br/>load_custom_themes / open_themes_dir<br/>import_theme_file<br/>copy_builtin_theme_template"]
     end
     Editor -- "onChange (debounce 50ms)" --> Renderer --> Preview
     UX -. "作用於編輯 / 預覽 / 文件" .-> Pipeline
