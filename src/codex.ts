@@ -270,7 +270,11 @@ function renderHeader(): void {
   if (!switchSelect) return;
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = codexList.length ? "切換冊…" : "尚無冊";
+  // data-i18n 讓 updateDOMTranslations 在語言載入完成與切換語言時重譯：
+  // 啟動時冊清單可能比語言設定先載入，只靠 t() 會停在預設語言
+  const placeholderKey = codexList.length ? "ui.switchCodexPlaceholder" : "ui.noCodex";
+  placeholder.dataset.i18n = placeholderKey;
+  placeholder.textContent = t(placeholderKey);
   const opts = codexList.map((c) => {
     const opt = document.createElement("option");
     opt.value = c.path;
