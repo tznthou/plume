@@ -476,7 +476,8 @@ function bgVarsMissingFromPanelBgVars(
   return [...themeVars].filter((name) => name.startsWith("--bg-") && !panelBgVars.has(name));
 }
 
-const rawCss = readFileSync(STYLE_CSS, "utf8");
+// Windows 上 git 會把檔案換成 CRLF；白名單的 selector 連換行一起比對，先統一成 LF。
+const rawCss = readFileSync(STYLE_CSS, "utf8").replace(/\r\n/g, "\n");
 const css = stripComments(rawCss);
 
 describe("浮在內容上的元件，背景帶 var(--bg) fallback", () => {

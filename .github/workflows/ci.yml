@@ -3,10 +3,14 @@
 # 測試檔存在不等於測試有跑，兩者之間差的正是這個檔案。
 name: CI
 
+# 只改 .md 的變更不跑：沒有程式或測試會讀這些文件，而 macOS 機器常要排很久。
+# 只要同時動到任何其他檔案，照樣全跑。
 on:
   pull_request:
+    paths-ignore: ["**.md"]
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
 
 # 刻意用 pull_request 而非 pull_request_target。後者以 base repo 的身分執行、
 # 帶得動寫入權限的 token，而 fork 送來的程式碼會在那個環境裡跑——外部貢獻者的 PR
@@ -43,6 +47,25 @@ jobs:
       # 型別錯誤在 vitest 裡不會現形（vitest 用 esbuild 轉譯，不做型別檢查）。
       - name: Type-check and build
         run: npm run build
+
+      - run: npm run test
+
+  frontend-windows:
+    name: Frontend on Windows (vitest)
+    # release.yml 在 Windows 打包前會跑前端測試，平常不跑的話，要到推 tag 才會發現只在 Windows 壞的測試。
+    # v0.17.2 第一次推 tag 就是這樣失敗的：Windows 上 git 把檔案換成 CRLF，比對 style.css 的測試對不上。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci
 
       - run: npm run test
 
