@@ -6,6 +6,8 @@ This file tracks notable changes to Plume. Format inspired by [Keep a Changelog]
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-29
+
 ### Changed
 
 - Saving over an existing file now needs room on the disk for a whole extra copy of the new content. The old way emptied the original first and then wrote, so on a nearly full disk some files could still just squeeze in; the same save may now fail with a "no space" error, and the original stays as it was
