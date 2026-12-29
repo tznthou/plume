@@ -12,6 +12,8 @@
   gh run list --workflow ci.yml --branch main --limit 1
   ```
 
+  只改 `.md` 的變更不跑 CI，所以列出來的可能是更早的 commit：那是最近一次動到其他檔案的那輪，綠的就可以。
+
 - 兩份 CHANGELOG 的 `## [Unreleased]` 底下，這次要發的條目都已經寫好（慣例見文末）。Preflight 只檢查版號標題存在，不檢查標題底下有沒有內容：段落是空的也照樣發佈，release notes 會缺那個語言的說明。
 
 ## 步驟
